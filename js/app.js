@@ -16,7 +16,7 @@ const money = (n,c) => {
 };
 const slug = s => String(s || '').toLowerCase().replaceAll(' ','-');
 const statusTag = s => `<span class="status ${slug(s)}">${esc(s)}</span>`;
-const active = r => r.status !== 'TRM Reconciled';
+const active = r => r.status !== 'TRM Reconciled' && r.status !== 'Cancelled';
 const notifyError = (message) => alert(message || 'An unexpected error occurred.');
 const setBusy = (button, busy, label='Please wait...') => {
     if (!button) return;
