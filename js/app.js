@@ -1,6 +1,6 @@
 // Supplier Payment Management System - Supabase-connected application
 const VENDORS = ['Times Travel','Travixum Ltd','Brightsun Travel','Matchless USA','Matchless Canada'];
-const STATUSES = ['Working','Awaiting Loss Approval','Payment Sent for Payment','Paid','Trade Invoice','TRM Reconciled','Cancel Payment Request'];
+const STATUSES = ['Working','Awaiting Loss Approval','Email Sent for Payment','Paid','Trade Invoice','TRM Reconciled','Cancel Payment Request'];
 const SETTLEMENT_STATUSES = ['Paid','Trade Invoice','TRM Reconciled'];
 let requests = [];
 let users = [];
@@ -16,7 +16,7 @@ const money = (n,c) => {
 };
 const slug = s => String(s || '').toLowerCase().replaceAll(' ','-');
 const statusTag = s => `<span class="status ${slug(s)}">${esc(s)}</span>`;
-const active = r => r.status !== 'TRM Reconciled' && r.status !== 'Cancelled';
+const active = r => r.status !== 'TRM Reconciled' && r.status !== 'Cancel Payment Request';
 const notifyError = (message) => alert(message || 'An unexpected error occurred.');
 const setBusy = (button, busy, label='Please wait...') => {
     if (!button) return;
@@ -135,7 +135,7 @@ function render() {
 function renderRequests(root) {
     const rows = requests.filter(r => page === 'all' || active(r));
     const total = rows.length, paid = rows.filter(r=>r.status==='Paid').length;
-    const awaiting = rows.filter(r=>['Working','Awaiting Loss Approval','Payment Sent for Payment'].includes(r.status)).length;
+    const awaiting = rows.filter(r=>['Working','Awaiting Loss Approval','Email Sent for Payment'].includes(r.status)).length;
     const reconciled = requests.filter(r=>r.status==='TRM Reconciled').length;
     root.innerHTML = `<div class="page-head"><div><h1>${page==='all'?'All Payment Requests':'Supplier Payment Dashboard'}</h1><p>${page==='all'?'Complete register, including reconciled requests.':'Requests requiring action. TRM reconciled items are archived here.'}</p></div><button class="btn btn-primary" id="addRequest">＋ New Payment Request</button></div>
     <div class="stats"><div class="stat"><div class="label">Requests in view</div><div class="value">${total}</div><div class="hint">Current register view</div></div><div class="stat"><div class="label">Paid</div><div class="value">${paid}</div><div class="hint">In current view</div></div><div class="stat"><div class="label">Awaiting action</div><div class="value">${awaiting}</div><div class="hint">Working / approval / sent</div></div><div class="stat"><div class="label">TRM reconciled</div><div class="value">${reconciled}</div><div class="hint">All requests</div></div></div>
