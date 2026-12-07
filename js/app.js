@@ -157,7 +157,7 @@ async function refreshData() {
 }
 
 function openRequest(id) {
-    const r=requests.find(x=>x.id===id)||{id:null,date:today(),company:'',paymentName:'',vendor:VENDORS[0],currency:'USD',amount:'',status:'Working',settled:'',bank:'',statement:''};
+    const r=requests.find(x=>x.id===id)||{id:null,date:today(),company:'',paymentName:'',vendor:VENDORS[0],currency:'GBP',amount:'',status:'Working',settled:'',bank:'',statement:''};
     const showBank=SETTLEMENT_STATUSES.includes(r.status);
     document.getElementById('modalRoot').innerHTML=`<div class="modal-backdrop" id="backdrop"><form class="modal" id="requestForm"><div class="modal-head"><h2>${id?'Edit Payment Request':'New Payment Request'}</h2><button type="button" class="close" onclick="closeModal()">✕</button></div><div class="form-grid">
     <div class="field"><label>Request Date *</label><input name="date" type="date" required value="${esc(r.date)}"></div><div class="field"><label>Company *</label><input name="company" required value="${esc(r.company)}" placeholder="Company name"></div>
