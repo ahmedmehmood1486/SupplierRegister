@@ -1405,7 +1405,8 @@ function openRequest(id) {
                                     'CAD',
                                     'PKR',
                                     'AED',
-                                    'SAR'
+                                    'SAR',
+                                    'IDR'
 
                                 ].map(c => `
 
