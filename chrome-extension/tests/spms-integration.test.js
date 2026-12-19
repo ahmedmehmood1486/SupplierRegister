@@ -1,0 +1,24 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const P=require('../spms-protocol.js'),E=require('../engine.js'),V=require('../credential-vault.js');
+const fixture={version:1,source:'SPMS',paymentId:'11111111-2222-4333-8444-555555555555',company:'Example Travel',vendor:'Example Vendor',reference:'Example Payment 12',supplier:'EXAMPLE SUPPLIER',currency:'GBP',date:'2026-12-19',branch:'',requestedAmount:10000,bankDebit:10000,charges:0,bankDescription:'Example statement line',chargesDescription:'',stripTL:true,lines:[{folder:'TL123456',amount:10000,invoice:'',service:'',remarks:''}]};
+test('SPMS request preserves exact source total and GBP target',()=>{const p=P.validate(fixture);assert.equal(p.paymentId,fixture.paymentId);assert.equal(E.prepare(p.lines,p).target,10000);});
+test('SPMS foreign payment includes charges',()=>{const p=P.validate({...fixture,currency:'SAR',bankDebit:2000,charges:50,chargesDescription:'Fee'});assert.equal(E.prepare(p.lines,p).target,2050)});
+test('payment total mismatch and missing charge description block request',()=>{assert.throws(()=>P.validate({...fixture,requestedAmount:10001}),/exactly/);assert.throws(()=>P.validate({...fixture,charges:10}),/charge statement/);assert.throws(()=>P.validate({...fixture,date:'2026-02-30'}),/date/)});
+test('SPMS rejects unsupported source, payment ID, currency and invalid lines',()=>{assert.throws(()=>P.validate({...fixture,source:'unknown'}));assert.throws(()=>P.validate({...fixture,paymentId:'wrong'}));assert.throws(()=>P.validate({...fixture,currency:'XXX'}));assert.throws(()=>P.validate({...fixture,lines:[{folder:'123456',amount:-1}]}))});
+test('pairing allows HTTPS or local test and rejects TRM / unsafe origins',()=>{assert.deepEqual(P.originInfo('https://supplier.example.net/index.html'),{origin:'https://supplier.example.net',pattern:'https://supplier.example.net/*'});assert.deepEqual(P.originInfo('http://localhost:8000/index.html'),{origin:'http://localhost:8000',pattern:'http://localhost/*'});for(const u of ['http://example.com','file:///a','https://travelresourcemanager.com/purchase-order','https://a:b@example.com','chrome-extension://x/index.html'])assert.equal(P.originInfo(u),null)});
+test('background handoff verifies paired origin and opens a draft, never a TRM write',async()=>{
+ let listener,created=[],session={},saved={spmsPair:{origin:'https://supplier.example.net',pattern:'https://supplier.example.net/*'}};
+ const sandbox={URL,crypto,console,chrome:{action:{onClicked:{addListener(){}}},runtime:{id:'companion',getURL:p=>'chrome-extension://companion/'+p,onMessage:{addListener:f=>listener=f}},storage:{local:{get:async()=>saved},session:{set:async v=>Object.assign(session,v),remove:async key=>delete session[key]}},tabs:{create:async options=>{created.push(options);return {id:3}}}}};
+ vm.createContext(sandbox);
+ sandbox.importScripts=(...files)=>files.forEach(f=>vm.runInContext(fs.readFileSync(require.resolve('../'+f),'utf8'),sandbox));
+ vm.runInContext(fs.readFileSync(require.resolve('../background.js'),'utf8'),sandbox);
+ const send=(origin,payload)=>new Promise(resolve=>listener({kind:'TIA_SPMS_V1',action:'request',payload},{id:'companion',tab:{id:1},url:origin+'/index.html'},resolve));
+ let r=await send('https://unpaired.example.net',fixture);assert.equal(r.ok,false);assert.equal(created.length,0);
+ r=await send(saved.spmsPair.origin,{...fixture,requestedAmount:123});assert.equal(r.ok,false);assert.equal(created.length,0);
+ r=await send(saved.spmsPair.origin,fixture);assert.equal(r.ok,true);assert.equal(created.length,1);assert.match(created[0].url,/^chrome-extension:\/\/companion\/index\.html\?request=/);assert.equal(Object.values(session)[0].request.paymentId,fixture.paymentId);assert.ok(!created[0].url.includes(fixture.reference));
+});
+test('credential vault encrypts locally, decrypts with passphrase, rejects wrong passphrase',async()=>{
+ const secret={username:'sample-account',password:'example-password-123'};
+ const record=await V.encrypt(secret,'example-passphrase-at-least-twelve');assert.ok(!JSON.stringify(record).includes(secret.password));assert.ok(!JSON.stringify(record).includes(secret.username));assert.deepEqual(await V.decrypt(record,'example-passphrase-at-least-twelve'),secret);await assert.rejects(V.decrypt(record,'incorrect-passphrase-long'));const other=await V.encrypt(secret,'example-passphrase-at-least-twelve');assert.notEqual(record.ciphertext,other.ciphertext);
+});
+test('THB supported on SPMS and payment matching engine',()=>{const lines=E.parseSheet(E.parseDelimited('FOLDER\tTOTAL COST\n123456\tTHB 100.00'));assert.equal(lines.currency,'THB');assert.equal(lines.lines[0].amount,10000);assert.equal(P.validate({...fixture,currency:'THB',bankDebit:250,charges:0}).currency,'THB')});

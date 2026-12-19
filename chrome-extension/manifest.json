@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "TRM Trade Invoice Automation",
+  "version": "2.0.0",
+  "description": "Import payment sheets, allocate GBP bank debits and match exact TRM closing combinations.",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://travelresourcemanager.com/*",
+    "https://www.travelresourcemanager.com/*"
+  ],
+  "action": {
+    "default_title": "Trade Invoice Automation"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://travelresourcemanager.com/purchase-order*",
+        "https://www.travelresourcemanager.com/purchase-order*"
+      ],
+      "js": [
+        "engine.js",
+        "trm-connection.js",
+        "trm-bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ]
+}
