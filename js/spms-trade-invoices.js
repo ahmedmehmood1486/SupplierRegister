@@ -283,7 +283,7 @@ const badgeStatus = s => ({
 
     failed:'Failed',
 
-    unknown:'Verify outcome in TRM',
+unknown:'Manual verification required',
 
     cancelled:'Cancelled'
 
@@ -540,7 +540,7 @@ function progress(){
 
                 <p class="trm-notice good">
 
-                    TRM Invoice Number
+                    TRM Doc Number
 
                     <strong>
                         ${esc(j.invoice_number)}
@@ -980,51 +980,619 @@ async function checkConnection(){
    INVOICE HISTORY
    ========================================================== */
 
-async function manualConfirmInvoice(job) {
-    if (context.current.role !== 'Admin') {
-        alert('Admin access required.');
-        return;
-    }
 
-    const entered = prompt(
-        'Enter the verified TRM Doc Number:'
-    );
+   async function refreshJobs(){
 
-    if (entered === null) return;
+    const seq = ++jobSeq;
+    const root = $('trmJobs');
 
-    const docNumber = entered.trim();
+    if(!root) return;
 
-    if (!/^[0-9]{1,30}$/.test(docNumber)) {
-        alert('Please enter a valid document number.');
-        return;
-    }
+    try{
 
-    const confirmed = confirm(
-        'Confirm that document ' + docNumber +
-        ' has been verified in TRM for this request.\n\n' +
-        'This will mark the invoice as Created.'
-    );
-
-    if (!confirmed) return;
-
-    try {
         sessionOK();
 
-        await rpc('spms_trm_manual_confirm', {
-            p_job_id: job.id,
-            p_invoice_number: docNumber
-        });
+        const {data,error} = await db()
+            .from('spms_trm_invoice_jobs')
+            .select(
+                'id,payment_id,requested_by,status,' +
+                'status_message,request_payload,preview,' +
+                'result,invoice_number,created_at,updated_at'
+            )
+            .order('created_at',{
+                ascending:false
+            })
+            .limit(100);
+
+        if(error){
+            throw Error(error.message);
+        }
+
+        if(
+            !root.isConnected ||
+            seq !== jobSeq
+        ) return;
+
+        const openJobs = new Set(
+            Array.from(
+                root.querySelectorAll('details[open]'),
+                d => d.parentElement.dataset.job
+            )
+        );
+
+        jobs = data || [];
+
+        refreshed = new Date();
+
+        progress();
+
+        root.replaceChildren();
+
+        if(!jobs.length){
+
+            root.innerHTML =
+                '<p class="empty">' +
+                'No trade invoice requests yet.' +
+                '</p>';
+
+            return;
+
+        }
+
+        for(const job of jobs){
+
+            const p = job.request_payload || {};
+
+            const preview =
+                job.preview || job.result;
+
+            const box = document.createElement('div');
+
+            box.className = 'trm-job';
+
+            box.dataset.job = job.id;
+
+            const cls =
+
+                job.status === 'created' ||
+                job.status === 'awaiting_approval'
+
+                    ? 'good'
+
+                    : [
+                        'failed',
+                        'needs_review',
+                        'unknown'
+                    ].includes(job.status)
+
+                    ? 'warn'
+
+                    : '';
+
+            box.innerHTML = `
+
+                <div class="trm-panel-head">
+
+                    <div>
+
+                        <b>
+                            ${esc(
+                                p.reference ||
+                                'Trade invoice request'
+                            )}
+                        </b>
+
+                        <div class="muted">
+
+                            ${esc(p.company || '')}
+
+                            · ${esc(p.supplier || '')}
+
+                            · ${esc(p.currency || '')}
+
+                            ${esc(
+                                E.fmt(
+                                    Number(
+                                        p.requestedAmount || 0
+                                    )
+                                )
+                            )}
+
+                            · ${esc(pkt(job.created_at))} PKT
+
+                        </div>
+
+                    </div>
+
+                    <span class="trm-badge ${cls}">
+
+                        ${esc(badgeStatus(job.status))}
+
+                    </span>
+
+                </div>
+
+                <p class="muted">
+
+                    ${esc(job.status_message || '')}
+
+                </p>
+
+            `;
+
+
+            /* ==========================================
+               DISPLAY VERIFIED DOCUMENT NUMBER
+               ========================================== */
+
+            if(job.invoice_number){
+
+                const doc = document.createElement('div');
+
+                doc.className = 'trm-notice good';
+
+                doc.style.margin = '10px 0';
+
+                doc.innerHTML = `
+
+                    <strong>TRM Doc Number:</strong>
+
+                    <span style="
+                        font-size:18px;
+                        font-weight:bold;
+                        margin-left:8px;
+                    ">
+
+                        ${esc(job.invoice_number)}
+
+                    </span>
+
+                `;
+
+                box.append(doc);
+
+            }
+
+
+            /* ==========================================
+               DISPLAY MATCHED FOLDER DETAILS
+               ========================================== */
+
+            if(
+                preview?.folders &&
+                Array.isArray(preview.folders)
+            ){
+
+                const details =
+                    document.createElement('details');
+
+                details.innerHTML =
+
+                    '<summary>' +
+
+                    'Review closing combinations · Target ' +
+
+                    esc(E.gbp(preview.total)) +
+
+                    '</summary>' +
+
+                    '<div class="table-wrap">' +
+
+                    '<table>' +
+
+                    '<thead><tr>' +
+
+                    '<th>Folder</th>' +
+
+                    '<th>GBP target</th>' +
+
+                    '<th>Match</th>' +
+
+                    '<th>Selected closing amounts / service / reference</th>' +
+
+                    '</tr></thead>' +
+
+                    '<tbody>' +
+
+                    preview.folders.map(f =>
+
+                        '<tr>' +
+
+                        '<td>' +
+                        esc(f.folder) +
+                        '</td>' +
+
+                        '<td>' +
+                        esc(E.gbp(f.target)) +
+                        '</td>' +
+
+                        '<td>' +
+                        esc(f.status) +
+                        '</td>' +
+
+                        '<td>' +
+
+                        (
+                            (f.closings || []).map(c =>
+
+                                esc(
+                                    E.gbp(c.amount) +
+                                    ' · ' +
+                                    (c.service || '') +
+                                    ' ' +
+                                    (c.reference || '')
+                                )
+
+                            ).join('<br>') || '—'
+                        ) +
+
+                        '</td>' +
+
+                        '</tr>'
+
+                    ).join('') +
+
+                    '</tbody></table></div>';
+
+                details.open = openJobs.has(job.id);
+
+                box.append(details);
+
+            }
+
+
+            /* ==========================================
+               SUBMISSION AND UPDATE TIME
+               ========================================== */
+
+            const stamp = document.createElement('small');
+
+            stamp.textContent =
+
+                'Submitted ' +
+
+                pkt(job.created_at) +
+
+                ' · Updated ' +
+
+                pkt(job.updated_at) +
+
+                ' PKT';
+
+            box.append(stamp);
+
+
+            /* ==========================================
+               ADMIN ACTIONS
+               ========================================== */
+
+            const action = document.createElement('div');
+
+            action.className = 'trm-actions';
+
+            action.style.marginTop = '12px';
+
+            if(context.current.role === 'Admin'){
+
+
+                /* ======================================
+                   MANUAL DOC NUMBER UPDATE
+                   ====================================== */
+
+                if(
+                    job.status === 'unknown' &&
+                    !job.invoice_number
+                ){
+
+                    const warning =
+                        document.createElement('div');
+
+                    warning.className = 'trm-notice warn';
+
+                    warning.textContent =
+
+                        'Do not submit again. Check the ' +
+
+                        'actual TRM invoice and enter its ' +
+
+                        'document number below.';
+
+                    warning.style.width = '100%';
+
+                    action.append(warning);
+
+                    const b =
+                        document.createElement('button');
+
+                    b.type = 'button';
+
+                    b.className = 'btn btn-primary';
+
+                    b.textContent = 'Update Doc Number';
+
+                    b.onclick = async () => {
+
+                        b.disabled = true;
+
+                        try{
+
+                            await manualConfirmInvoice(job);
+
+                        }finally{
+
+                            b.disabled = false;
+
+                        }
+
+                    };
+
+                    action.append(b);
+
+                }
+
+
+                /* ======================================
+                   EXISTING APPROVAL FUNCTIONALITY
+                   ====================================== */
+
+                if(job.status === 'awaiting_approval'){
+
+                    approvalControls(action,job);
+
+                }
+
+
+                /* ======================================
+                   CANCEL REQUEST BEFORE POSTING
+                   ====================================== */
+
+                if([
+
+                    'queued',
+
+                    'awaiting_approval',
+
+                    'approved',
+
+                    'needs_review',
+
+                    'failed'
+
+                ].includes(job.status)){
+
+                    const cancel =
+                        document.createElement('button');
+
+                    cancel.type = 'button';
+
+                    cancel.className = 'btn btn-light';
+
+                    cancel.textContent = 'Cancel Request';
+
+                    cancel.onclick = async () => {
+
+                        if(!confirm(
+
+                            'Cancel this trade invoice request?'
+
+                        )) return;
+
+                        cancel.disabled = true;
+
+                        try{
+
+                            await rpc('spms_trm_cancel',{
+
+                                p_job_id:job.id
+
+                            });
+
+                            await refreshJobs();
+
+                            message(
+
+                                'Trade invoice request cancelled.',
+
+                                'good'
+
+                            );
+
+                        }catch(e){
+
+                            alert(e.message);
+
+                        }finally{
+
+                            cancel.disabled = false;
+
+                        }
+
+                    };
+
+                    action.append(cancel);
+
+                }
+
+            }
+
+            if(action.childElementCount){
+
+                box.append(action);
+
+            }
+
+            root.append(box);
+
+        }
+
+    }catch(error){
+
+        if(
+            !root.isConnected ||
+            seq !== jobSeq
+        ) return;
+
+        root.innerHTML =
+
+            '<p class="trm-notice error">' +
+
+            'Unable to load invoice history: ' +
+
+            esc(error.message) +
+
+            '</p>';
+
+    }
+
+}
+   
+async function manualConfirmInvoice(job){
+
+    try{
+
+        sessionOK();
+
+        if(job.status !== 'unknown'){
+
+            throw Error(
+                'This invoice is not eligible for manual verification.'
+            );
+
+        }
+
+        if(job.invoice_number){
+
+            throw Error(
+                'A document number is already recorded.'
+            );
+
+        }
+
+        const p = job.request_payload || {};
+
+        const entered = prompt(
+
+            'MANUAL TRM DOCUMENT VERIFICATION\n\n' +
+
+            'Payment: ' +
+            (p.reference || '') + '\n' +
+
+            'Company: ' +
+            (p.company || '') + '\n' +
+
+            'Supplier: ' +
+            (p.supplier || '') + '\n' +
+
+            'Amount: ' +
+            (p.currency || '') + ' ' +
+
+            E.fmt(
+                Number(p.requestedAmount || 0)
+            ) +
+
+            '\n\nEnter the verified TRM Doc Number:'
+
+        );
+
+        if(entered === null) return;
+
+        const docNumber = entered.trim();
+
+        if(!/^[0-9]{1,30}$/.test(docNumber)){
+
+            throw Error(
+                'Please enter a valid numeric document number.'
+            );
+
+        }
+
+        const confirmed = confirm(
+
+            'CONFIRM TRM DOCUMENT\n\n' +
+
+            'Payment: ' +
+            (p.reference || '') + '\n' +
+
+            'Supplier: ' +
+            (p.supplier || '') + '\n' +
+
+            'Doc Number: ' +
+            docNumber + '\n\n' +
+
+            'I confirm that I have checked this document ' +
+
+            'in TRM and verified the supplier, amount ' +
+
+            'and invoice details.\n\n' +
+
+            'This will mark the invoice as Created. ' +
+
+            'No new invoice will be posted.'
+
+        );
+
+        if(!confirmed) return;
+
+        const result = await rpc(
+
+            'spms_trm_manual_confirm',
+
+            {
+
+                p_job_id:job.id,
+
+                p_invoice_number:docNumber
+
+            }
+
+        );
+
+        if(result?.success !== true){
+
+            throw Error(
+                'Database confirmation was not received. Check history.'
+            );
+
+        }
 
         await refreshJobs();
 
-        alert('Doc Number updated successfully.');
+        message(
 
-    } catch (error) {
-        alert(
-            'Unable to update Doc Number: ' +
-            error.message
+            'TRM Doc Number ' +
+
+            docNumber +
+
+            ' successfully recorded.',
+
+            'good'
+
         );
+
+        alert(
+
+            'Document number updated successfully.\n\n' +
+
+            'TRM Doc Number: ' +
+
+            docNumber +
+
+            '\nStatus: Created'
+
+        );
+
+    }catch(error){
+
+        alert(
+
+            'Unable to update Doc Number:\n\n' +
+
+            error.message
+
+        );
+
     }
+
 }
 
 
