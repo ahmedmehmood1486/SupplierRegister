@@ -4,6 +4,7 @@
    Supabase + GitHub Actions + Python Playwright
    ========================================================== */
 
+
 (function(root){
 
 'use strict';
