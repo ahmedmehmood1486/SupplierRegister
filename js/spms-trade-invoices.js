@@ -44,7 +44,7 @@ function progress(){
    else if(j.status==='scanning')note='The worker claimed this request. TRM sign-in or purchase matching is in progress.';
    else if(j.status==='unknown')note='Check the invoice directly in TRM before taking further action.';
    html+='<div style="overflow-wrap:anywhere"><b>'+esc(label)+'</b> · <strong>'+esc(badgeStatus(j.status))+'</strong></div>';
-   if(stage>=0)html+='<ol style="display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:12px 0">'+['Queued','Scanning','Review','Approved','Verifying','Posting','Created'].map((name,i)=>'<li '+(i===stage?'aria-current="step" ':'')+'class="trm-badge '+(i<stage?'good':'')+'" style="'+(i===stage?'background:var(--burgundy,#542331);color:white;':'')+'">'+(i<stage?'✓ ':'')+name+'</li>').join('')+'</ol>';
+   if(stage>=0)html+='<ol style="display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:12px 0">'+['Queued','Scanning','Matched','Authorized','Verifying','Posting','Created'].map((name,i)=>'<li '+(i===stage?'aria-current="step" ':'')+'class="trm-badge '+(i<stage?'good':'')+'" style="'+(i===stage?'background:var(--burgundy,#542331);color:white;':'')+'">'+(i<stage?'✓ ':'')+name+'</li>').join('')+'</ol>';
    html+='<p style="margin:8px 0">'+esc(note)+'</p><small>Submitted '+pkt(j.created_at)+' · Updated '+pkt(j.updated_at)+'</small>';
  }
  html+='<p class="muted" style="margin-bottom:0">Pakistan time · Refreshes every 30 seconds while visible.'+(pending.length?' ¹ GitHub runs may be delayed.':'')+'</p>';
@@ -153,7 +153,7 @@ async function refreshJobs(){
    const stamp=document.createElement('small');stamp.textContent='Submitted '+pkt(job.created_at)+' · Updated '+pkt(job.updated_at)+' PKT';box.append(stamp);
    const action=document.createElement('div');action.className='trm-actions';
    if(context.current.role==='Admin'){
-    if(job.status==='awaiting_approval') approvalControls(action,job);
+    if(job.status==='awaiting_approval' && job.id!=='82c20c8a-e116-4cb6-b325-25e32c937771') approvalControls(action,job);
     if(['queued','approved'].includes(job.status)){const b=document.createElement('button');b.className='btn btn-light';b.textContent='Refresh status';b.onclick=()=>run(async()=>{await refreshJobs();await checkConnection()});action.append(b);}
     if(['queued','awaiting_approval','approved','needs_review','failed'].includes(job.status)){const b=document.createElement('button');b.className='btn btn-light';b.textContent='Cancel request';b.onclick=()=>run(async()=>{if(!confirm('Cancel this unposted invoice request?'))return;await rpc('spms_trm_cancel',{p_job_id:job.id});message('Request cancelled.','good');await refreshJobs()});action.append(b);}
    }
@@ -167,7 +167,7 @@ function scheduleJobs(){clearInterval(refreshTimer);refreshTimer=setInterval(()=
 function render(rootEl,ctx){
  jobs=[];snapshot=refreshed=null;context=ctx;if(ctx.current.role!=='Admin'){rootEl.textContent='Only Admin users may request trade invoices.';return;}sessionOK();const paid=ctx.requests.filter(r=>r.status==='Paid');if(!paid.some(r=>r.id===selectedId))selectedId='';
  const carried=draft(ctx.current.id,true);
- rootEl.innerHTML=`<div class="page-head"><div><h1>Trade Invoices</h1><p>Prepare a verified supplier payment for the scheduled GitHub Python TRM worker.</p></div><span class="trm-badge" id="trmConnectionStatus">Checking GitHub worker…</span></div>
+ rootEl.innerHTML=`<div class="page-head"><div><h1>Trade Invoices</h1><p>One-click creation · The scheduled worker checks each folder before creating the TRM invoice.</p></div><span class="trm-badge" id="trmConnectionStatus">Checking GitHub worker…</span></div>
  <div class="trm-notice" id="trmRequestMessage" hidden role="status"></div>
  <section class="trm-panel"><div class="trm-panel-head"><h2>Invoice progress</h2><button type="button" class="btn btn-light btn-small" id="trmRefreshJobs">Refresh status & requests</button></div><p id="trmWorkerInfo" class="muted">Checking backend…</p><div id="trmProgress" aria-live="polite"></div></section><section class="trm-panel"><div class="trm-panel-head"><h2>Payment request</h2><button type="button" class="btn btn-light btn-small" id="trmCheckConnection">Check connection</button></div>
  <div class="field"><label>Paid payment request *</label><select id="trmPaymentSelect"><option value="">Select a paid payment request</option>${paid.map(r=>`<option value="${esc(r.id)}" ${r.id===selectedId?'selected':''}>${esc(r.paymentName)} · ${esc(r.company)} · ${esc(r.currency)} ${esc(r.amount)}</option>`).join('')}</select></div>
@@ -179,9 +179,9 @@ function render(rootEl,ctx){
  <section class="trm-panel"><div class="trm-panel-head"><h2>Bank statement</h2></div><div class="form-grid"><div class="field"><label>Bank statement description *</label><textarea id="trmBankDescription" rows="3" placeholder="Paste bank payment description"></textarea></div><div class="field"><label>Actual GBP principal debit (£) *</label><input id="trmBankDebit" inputmode="decimal" placeholder="0.00"><small>Check the actual bank debit, not an estimated exchange rate.</small></div>
  <div class="field"><label>Separate charges statement description</label><textarea id="trmChargesDescription" rows="3"></textarea></div><div class="field"><label>Separate GBP charges (£)</label><input id="trmCharges" inputmode="decimal" value="0.00"><small>Enter zero if charges are already included in the debit.</small></div></div><div class="notice">GBP payments use the sheet total; foreign currency payments allocate the actual GBP bank debit plus separate charges. Verify the source amount and bank descriptions before requesting an invoice.</div></section>
  <section class="trm-panel"><div class="trm-panel-head"><h2>Invoice details / folder lines</h2><span id="trmLineCount" class="trm-badge">0 rows</span></div><p class="muted">Import the Excel payment chunk with FOLDER or PROFILE # and TOTAL COST / TOTAL AMOUNT headers. You can also select rows from Daily Supplier Sheet.</p><div class="field"><label>Upload Excel or CSV</label><input id="trmFile" type="file" accept=".xlsx,.csv,.tsv,.txt"></div><div class="form-grid"><div class="field" id="trmSheetWrap" hidden><label>Worksheet</label><select id="trmSheet"></select></div><div class="field" id="trmBlockWrap" hidden><label>Payment chunk</label><select id="trmBlock"></select></div></div><div class="field"><label>Or paste Excel rows</label><textarea id="trmPaste" rows="6" placeholder="FOLDER&#9;TOTAL COST&#10;123456&#9;100.00"></textarea></div><div class="trm-actions"><button class="btn btn-light" id="trmImportPaste">Import pasted lines</button><button class="btn btn-light" id="trmClearLines">Clear lines</button><a href="daily-supplier-sheet.html" class="btn btn-light trm-link">Daily Supplier Sheet</a></div><div id="trmImportNote" class="muted trm-import-note"></div><div id="trmLines" class="table-wrap"><p class="empty">No folder lines imported.</p></div></section>
- <section class="trm-panel"><div class="trm-panel-head"><h2>Request trade invoice</h2></div><div id="trmPreview" class="trm-details"></div><label class="trm-check"><input type="checkbox" id="trmReviewConfirmed"> I verified the supplier, folder lines, currency and actual bank deduction.</label><div class="trm-actions"><button type="button" class="btn btn-light" id="trmValidate">Validate & preview</button><button type="button" class="btn btn-primary" id="trmSend">Request Trade Invoice</button><button type="button" class="btn btn-light" id="trmDownload">Download request file</button></div><p class="muted">The request enters the Supabase queue. The GitHub Python worker launches on demand, scans TRM, and returns exact closing combinations for approval. Review-only mode blocks approval until posting is enabled. SPMS status remains Paid until you verify creation and update it yourself.</p></section><section class="trm-panel"><div class="trm-panel-head"><h2>Trade invoice request history</h2></div><div id="trmJobs">Loading requests…</div></section>`;
+ <section class="trm-panel"><div class="trm-panel-head"><h2>Request trade invoice</h2></div><div id="trmPreview" class="trm-details"></div><div class="notice" id="liveInvoiceNotice"><strong>Live invoice creation</strong> · Request Trade Invoice authorizes creation in TRM after an exact match. There is no second confirmation. This does not pay the invoice.</div><p id="oneClickResult" role="status" style="overflow-wrap:anywhere"></p><div class="trm-actions"><button type="button" class="btn btn-light" id="trmValidate">Validate & preview</button><button type="button" class="btn btn-primary" aria-describedby="liveInvoiceNotice" id="trmSend">Request Trade Invoice</button><button type="button" class="btn btn-light" id="trmDownload">Download request file</button></div><p class="muted">Validation and preview are optional to run separately. The scheduled worker rechecks every closing before creating the invoice. Keep the original payment marked Paid until creation is verified. You can close this page after the request is saved.</p></section><section class="trm-panel"><div class="trm-panel-head"><h2>Trade invoice request history</h2></div><div id="trmJobs">Loading requests…</div></section>`;
  if(!paid.length)message('No Paid payment requests are available. Record the payment and change its status to Paid first.','warn');
- $('trmPaymentSelect').onchange=()=>{selectedId=val('trmPaymentSelect');prefill();$('trmReviewConfirmed').checked=false;clearPreview()};
+ $('trmPaymentSelect').onchange=()=>{selectedId=val('trmPaymentSelect');prefill();clearPreview()};
  $('trmCheckConnection').onclick=checkConnection;
  $('trmRefreshJobs').onclick=()=>{checkConnection();refreshJobs()};
  $('trmImportPaste').onclick=()=>run(()=>importRows(E.parseDelimited($('trmPaste').value)));
@@ -189,10 +189,43 @@ function render(rootEl,ctx){
  $('trmFile').onchange=()=>run(async()=>{const file=$('trmFile').files[0];if(!file)return;imported=null;renderLines();workbook=null;$('trmSheetWrap').hidden=true;if(/\.xlsx$/i.test(file.name)){workbook=await XlsxReader.open(file);$('trmSheet').replaceChildren(...workbook.sheets.map((n,i)=>new Option(n,String(i))));$('trmSheetWrap').hidden=false;importRows(await workbook.readSheet(0))}else{if(file.size>20*1024*1024)throw Error('File too large');importRows(E.parseDelimited(await file.text()))}});
  $('trmSheet').onchange=()=>run(async()=>importRows(await workbook.readSheet(Number(val('trmSheet')))));
  $('trmBlock').onchange=()=>run(()=>importBlock(Number(val('trmBlock'))));
- $('trmValidate').onclick=()=>run(()=>{const p=payload(false);showPreview(p);message('Amount and folder totals validated. Check the invoice request details.','good')});
- $('trmSend').onclick=()=>run(async()=>{const p=payload(true);showPreview(p);await rpc('spms_trm_enqueue',{p_request:p});message('Trade invoice request queued. '+await scheduledQueueMessage(),'good');await refreshJobs();await checkConnection()});
- $('trmDownload').onclick=()=>run(()=>{const p=payload(true);showPreview(p);download(p);message('Validated request file downloaded for your records. No job was queued.','good')});
- for(const id of ['trmSupplier','trmReference','trmPostDate','trmBranch','trmNormalize','trmBankDescription','trmBankDebit','trmChargesDescription','trmCharges'])$(id).addEventListener('input',()=>{$('trmReviewConfirmed').checked=false;clearPreview()});
+ $('trmValidate').onclick=()=>run(()=>{const p=payload();showPreview(p);message('Amount and folder totals validated. Check the invoice request details.','good')});
+ const sentPayments=new Set();
+ const send=$('trmSend'), notice=$('oneClickResult');
+ function syncRequestButton(){
+   const sent=sentPayments.has(selectedId);
+   send.disabled=requestBusy||sent;
+   send.textContent=sent?'Request sent · See history':'Request Trade Invoice';
+ }
+ $('trmPaymentSelect').addEventListener('change',()=>{notice.textContent='';syncRequestButton()});
+ send.onclick=async()=>{
+   if(requestBusy||sentPayments.has(selectedId))return;
+   await run(async()=>{
+     notice.textContent='';
+     let request;
+     try{
+       request=payload();
+       showPreview(request);
+     }catch(e){notice.textContent=e.message;throw e}
+     notice.textContent='Saving your live invoice request…';
+     let result;
+     try{
+       result=await rpc('spms_trm_request_and_create',{p_request:request});
+       if(!result?.id) throw Error('No job ID returned.');
+     }catch(e){
+       notice.textContent='Request unconfirmed. Check history before retrying. '+e.message;
+       await refreshJobs();
+       return;
+     }
+     sentPayments.add(request.paymentId);
+     notice.textContent='Request saved for '+request.reference+' · '+result.id+'. The scheduled worker will verify and create the invoice. No further approval needed.';
+     message(notice.textContent,'good');
+     await Promise.all([refreshJobs(),checkConnection()]);
+   });
+   syncRequestButton();
+ };
+ $('trmDownload').onclick=()=>run(()=>{const p=payload();showPreview(p);download(p);message('Validated request file downloaded for your records. No job was queued.','good')});
+ for(const id of ['trmSupplier','trmReference','trmPostDate','trmBranch','trmNormalize','trmBankDescription','trmBankDebit','trmChargesDescription','trmCharges'])$(id).addEventListener('input',()=>{clearPreview()});
  prefill();if(imported)renderLines();
  if(carried){run(()=>loadDaily(carried));}
  checkConnection();refreshJobs();scheduleJobs();
@@ -205,7 +238,7 @@ function prefill(){
 }
 function clearPreview(){$('trmPreview').replaceChildren();$('trmPreview').textContent='Validate to preview the amount and folder targets.';}
 function renderLines(){
- $('trmReviewConfirmed').checked=false;clearPreview();
+ clearPreview();
  if(!imported){$('trmLineCount').textContent='0 rows';$('trmLines').innerHTML='<p class="empty">No folder lines imported.</p>';$('trmImportNote').textContent='';return}
  $('trmLineCount').textContent=imported.lines.length+' rows';
  const sum=imported.lines.reduce((a,b)=>a+b.amount,0);$('trmImportNote').textContent=(sourceNote?sourceNote+' · ':'')+'Source total: '+E.fmt(sum)+(imported.currency?' '+imported.currency:' (verify currency)')+(imported.warnings?.length?' · '+imported.warnings.length+' non-Closed remarks require review':'');
@@ -220,13 +253,12 @@ function loadDaily(d){
  rows.forEach(x=>{E.folder(x.folder);if(x.amount<=0)throw Error('Daily Supplier Sheet contains a non-positive amount.')});
  imported={lines:rows,currency:'',reference:'',warnings:[]};sourceNote='Daily Supplier Sheet selection'+(suppliers.length?' · suppliers: '+suppliers.join(', '):'');renderLines();message('Selected Daily Supplier Sheet rows imported. Choose the paid payment and confirm their currency.','good');
 }
-function payload(requireConfirm){
+function payload(){
  sessionOK();const r=selectedRequest();if(!r)throw Error('Select an existing Paid payment request.');if(!imported)throw Error('Import invoice folder lines first.');if(imported.currency&&imported.currency!==r.currency)throw Error('The Excel currency differs from the selected payment currency.');
- if(requireConfirm&&!$('trmReviewConfirmed').checked)throw Error('Confirm that you reviewed the payment details.');
  return P.validate({version:1,source:'SPMS',paymentId:r.id,company:r.company,vendor:r.vendor,reference:val('trmReference'),supplier:val('trmSupplier'),currency:r.currency,date:val('trmPostDate'),branch:val('trmBranch'),requestedAmount:E.money(String(r.amount)),bankDebit:E.money(val('trmBankDebit')),charges:E.money(val('trmCharges'),{blank:true}),bankDescription:val('trmBankDescription'),chargesDescription:val('trmChargesDescription'),stripTL:$('trmNormalize').checked,lines:imported.lines});
 }
 function showPreview(p){const plan=E.prepare(p.lines,p);$('trmPreview').innerHTML=`<div><small>Source payment</small><b>${esc(p.currency)} ${E.fmt(p.requestedAmount)}</b></div><div><small>Bank total</small><b>${E.gbp(plan.bankTotal)}</b></div><div><small>Trade invoice target</small><b>${E.gbp(plan.target)}</b></div><div><small>Folder groups</small><b>${plan.folders.length}</b></div><div><small>Reference</small><b>${esc(p.reference)}</b></div><div><small>Supplier</small><b>${esc(p.supplier)}</b></div>`}
 function download(p){const blob=new Blob([JSON.stringify(p,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=p.reference.replace(/[^a-z0-9 -]/gi,'_').slice(0,70)+'-TRM-request.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-async function run(fn){if(requestBusy)return;requestBusy=true;const btns=['trmSend','trmDownload','trmValidate'].map($);btns.forEach(b=>{if(b)b.disabled=true});try{await fn()}catch(e){message(e.message||String(e),'error')}finally{requestBusy=false;btns.forEach(b=>{if(b)b.disabled=false})}}
+async function run(fn){if(requestBusy)return;requestBusy=true;const btns=['trmSend','trmDownload','trmValidate'].map($);btns.forEach(b=>{if(b)b.disabled=true});try{await fn()}catch(e){message(e.message||String(e),'error')}finally{requestBusy=false;btns.forEach(b=>{if(b)b.disabled=(b.id==="trmSend"&&b.textContent.startsWith("Request sent"))})}}
 root.SPMSTrade={render,select:id=>{selectedId=id;imported=null;sourceNote=''},hasDraft:userId=>!!draft(userId),reset};
 })(globalThis);
