@@ -727,6 +727,7 @@ function showApp() {
         );
 
     document.querySelector('[data-page="trade"]')?.classList.toggle('hidden', current.role !== 'Admin');
+    document.querySelector('[data-page="closings"]')?.classList.toggle('hidden', current.role !== 'Admin');
     go(current.role === 'Admin' && SPMSTrade.hasDraft(current.id) ? 'trade' : 'dashboard');
 }
 
@@ -748,7 +749,7 @@ function go(p) {
 
 
     if (
-        (p === 'users' || p === 'trade') &&
+        (p === 'users' || p === 'trade' || p === 'closings') &&
         current?.role !== 'Admin'
     ) return;
 
@@ -777,6 +778,8 @@ function go(p) {
 
             trade: 'Trade Invoices',
 
+            closings: 'TRM Closings',
+
             users: 'User Management'
 
         })[p];
@@ -804,6 +807,12 @@ function render() {
 
     if (page === 'trade') {
         SPMSTrade.render(root, {requests, current, requireSession});
+    }
+
+    if (page === 'closings') {
+        if (current?.role !== 'Admin') return;
+        if (!window.SPMSClosings) { root.textContent = 'TRM Closings module has not loaded.'; return; }
+        window.SPMSClosings.render(root, {current, requireSession});
     }
 
     if (page === 'reports') {
