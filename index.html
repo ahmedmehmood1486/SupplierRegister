@@ -610,6 +610,9 @@
         }
     .trm-panel{background:var(--paper);border:1px solid var(--line);border-radius:13px;padding:20px;margin:0 0 18px}.trm-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.trm-panel-head h2{font-size:18px;color:var(--burgundy);margin:0}.trm-badge{display:inline-flex;border-radius:999px;padding:7px 12px;font-size:12px;font-weight:700;background:#f0e8e1;color:var(--burgundy);white-space:nowrap}.trm-badge.good{background:#e1efe4;color:var(--green)}.trm-badge.warn{background:#fae9d4;color:var(--amber)}.trm-notice{border:1px solid var(--line);background:var(--paper);padding:12px 15px;border-radius:9px;margin-bottom:16px;white-space:pre-line}.trm-notice.error{background:#f8e8e8;color:var(--red)}.trm-notice.good{background:#e6f2e8;color:var(--green)}.trm-notice.warn{background:#fae9d4;color:var(--amber)}.trm-details{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0 17px}.trm-details>div{background:#f4ede6;padding:12px;border-radius:8px;overflow-wrap:anywhere}.trm-details small{display:block;color:var(--muted);margin-bottom:4px;font-size:11px}.trm-check{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;margin:10px 0}.trm-check input{width:16px;height:16px;accent-color:var(--burgundy)}.trm-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}.trm-link{text-decoration:none;display:inline-block}.trm-import-note{margin:10px 0}.trm-panel small{color:var(--muted)}.trm-job{border:1px solid var(--line);border-radius:10px;padding:14px;margin:12px 0}.trm-job details summary{cursor:pointer;color:var(--burgundy);padding:10px 0;font-weight:700}.trm-job .table-wrap{max-height:300px;overflow:auto}.trm-job .table-wrap td{white-space:normal}#trmSheetWrap[hidden],#trmBlockWrap[hidden],#trmRequestMessage[hidden]{display:none!important}.trm-panel .table-wrap{max-height:330px;overflow:auto}
 </style>
+<style>
+        #clSupplierField[hidden],#clDateField[hidden],#clDescriptionField[hidden],#clMonthField[hidden],#clSheetField[hidden],#clMessage[hidden]{display:none!important} #clSave:disabled{opacity:.55;cursor:not-allowed}
+    </style>
 </head>
 
 <body>
@@ -638,6 +641,7 @@
                 <button data-page="all">▤ &nbsp; All Payment Requests</button>
                 <button data-page="reports">▥ &nbsp; Reports</button>
                 <button data-page="trade">▤ &nbsp; Trade Invoices</button>
+                <button data-page="closings" class="hidden">▤ &nbsp; TRM Closings</button>
                 <button> <a href="daily-supplier-sheet.html" style="
            display: block;
            width: 100%;
@@ -685,7 +689,8 @@
     <script src="js/trade-invoice-xlsx.js"></script>
     <script src="js/spms-trm-protocol.js"></script>
    <script src="js/spms-trade-invoices.js?v=manual-doc-2"></script>
-    <script src="js/app.js"></script>
+    <script src="js/spms-trm-closings.js?v=closing-draft-1"></script>
+    <script src="js/app.js?v=closing-draft-1"></script>
 </body>
 
 </html>
