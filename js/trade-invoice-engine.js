@@ -42,26 +42,54 @@ function parseSheet(rows){
  // Stop at the next payment heading, not silently combine unrelated batches.
  if(!/^[A-Z0-9-]+$/i.test(f.replace(/\s+/g,''))||!(/\d/.test(f))){if(r.map(tidy).filter(Boolean).length===1&&/PMT|PAYMENT/i.test(f))break;fail('Row '+(i+1)+': invalid folder '+f)}
  let av=tidy(r[ai]),cur=explicitCurrency(ci>=0?r[ci]:av); if(/^(GBP|SAR|USD|EUR|AED|PKR|CAD|AUD|QAR|OMR|KWD|BHD|CHF|JPY|INR|TRY|THB|IDR|£|\$|€)$/i.test(av)||(!av&&tidy(r[ai+1])&&h[ai+1]==='')){cur=explicitCurrency(av)||cur;av=tidy(r[ai+1]);}
- const amount=money(av);if(amount<=0)fail('Row '+(i+1)+': payment amount must be positive');if(cur)currencies.add(cur);
- let sheetGBP=null;if(gi>=0&&tidy(r[gi]))sheetGBP=money(r[gi]);
+ const amount=money(av,{allowNegative:true});if(amount===0)fail('Row '+(i+1)+': payment amount must not be zero');if(cur)currencies.add(cur);
+ let sheetGBP=null;if(gi>=0&&tidy(r[gi]))sheetGBP=money(r[gi],{allowNegative:true});
  const remarks=ri>=0?tidy(r[ri]):'';if(remarks&&!/^closed$/i.test(remarks))warnings.push('Row '+(i+1)+': remarks are '+remarks+' (not Closed).');
  lines.push({row:i+1,folder:f,amount,sheetGBP,invoice:si>=0?tidy(r[si]):'',service:pi>=0?tidy(r[pi]):'',remarks});
  }
  if(!lines.length)fail('No payment rows found');if(currencies.size>1)fail('Mixed currencies detected. Import one currency per payment.');
  return {lines,reference,currency:[...currencies][0]||'',warnings};
 }
+// Largest-remainder allocation over signed source buckets; BigInt avoids
+// floating-point error. Negative quotients use mathematical floor.
 function allocate(weights,total){
- if(!Number.isSafeInteger(total)||total<0||weights.some(w=>!Number.isSafeInteger(w)||w<=0))fail('Invalid allocation');const sum=weights.reduce((a,b)=>a+BigInt(b),0n);if(!sum)fail('Empty allocation');let a=weights.map((x,i)=>{const n=BigInt(x)*BigInt(total);return {i,p:Number(n/sum),r:n%sum}});let left=total-a.reduce((s,x)=>s+x.p,0);a.sort((x,y)=>x.r===y.r?x.i-y.i:x.r>y.r?-1:1);for(let i=0;i<left;i++)a[i].p++;return a.sort((x,y)=>x.i-y.i).map(x=>x.p);
+ if(!Number.isSafeInteger(total)||total<0||!weights.length||weights.some(w=>!Number.isSafeInteger(w)||w===0))fail('Invalid allocation');
+ const sum=weights.reduce((a,b)=>a+BigInt(b),0n);if(sum<=0n)fail('Net allocation weight must be positive');
+ let a=weights.map((x,i)=>{const n=BigInt(x)*BigInt(total);let q=n/sum,r=n%sum;if(r<0n){q--;r+=sum}
+  if(q>BigInt(Number.MAX_SAFE_INTEGER)||q< -BigInt(Number.MAX_SAFE_INTEGER))fail('Allocation exceeds supported range');
+  return {i,p:q,r};});
+ let left=BigInt(total)-a.reduce((s,x)=>s+x.p,0n);
+ if(left<0n||left>=BigInt(a.length))fail('Invalid allocation remainder');
+ a.sort((x,y)=>x.r===y.r?x.i-y.i:x.r>y.r?-1:1);for(let i=0;i<Number(left);i++)a[i].p++;
+ return a.sort((x,y)=>x.i-y.i).map(x=>{if(x.p>BigInt(Number.MAX_SAFE_INTEGER)||x.p< -BigInt(Number.MAX_SAFE_INTEGER))fail('Allocation exceeds supported range');return Number(x.p)});
 }
 function prepare(lines,{currency,bankDebit,charges=0,stripTL=true}){
- if(!lines.length)fail('Import payment rows first');if(!currency)fail('Choose the payment currency');
- let total=lines.reduce((s,x)=>s+x.amount,0);if(!Number.isSafeInteger(total)||total>1e11)fail('Payment exceeds supported range');
- if(!Number.isSafeInteger(bankDebit)||bankDebit<=0||!Number.isSafeInteger(charges)||charges<0)fail('Enter a positive bank debit and non-negative charges');
- if(currency==='GBP'&&bankDebit!==total)fail('GBP bank payment debit must equal the sheet total. Enter separate charges in the charges field.');
- const debit=bankDebit+charges, target=currency==='GBP'?total:debit;if(target>1e11)fail('Target exceeds supported range');
- const groups=new Map();lines.forEach((x,i)=>{const key=folder(x.folder,stripTL);if(!groups.has(key))groups.set(key,{folder:key,originalFolders:new Set(),source:0,rows:[],sheetGBP:0,hasSheetGBP:true});const g=groups.get(key);g.originalFolders.add(x.folder);g.source+=x.amount;g.rows.push(i);if(x.sheetGBP===null||x.sheetGBP===undefined)g.hasSheetGBP=false;else g.sheetGBP+=x.sheetGBP;});
- const folders=[...groups.values()];const alloc=currency==='GBP'?folders.map(x=>x.source):allocate(folders.map(x=>x.source),target);
- const outLines=lines.map(x=>({...x,gbp:0}));folders.forEach((g,i)=>{g.target=alloc[i];g.originalFolders=[...g.originalFolders];const lineAlloc=currency==='GBP'?g.rows.map(j=>lines[j].amount):allocate(g.rows.map(j=>lines[j].amount),g.target);g.rows.forEach((j,k)=>outLines[j].gbp=lineAlloc[k]);if(g.target<=0)fail('Allocation for folder '+g.folder+' is less than one penny; review the payment.');});
+ const MAX=1e11;
+ if(!Array.isArray(lines)||!lines.length||lines.length>1000)fail('Import 1–1,000 payment rows first');if(!currency)fail('Choose the payment currency');
+ if(lines.some(x=>!Number.isSafeInteger(x.amount)||x.amount===0||Math.abs(x.amount)>MAX))fail('Invalid signed payment line');
+ let total=lines.reduce((s,x)=>s+x.amount,0);
+ if(!Number.isSafeInteger(total)||total<=0||total>MAX)fail('Trade invoice requires a positive net payment. A net refund needs a purchase return.');
+ if(!Number.isSafeInteger(bankDebit)||bankDebit<=0||bankDebit>MAX||!Number.isSafeInteger(charges)||charges<0||charges>MAX)fail('Enter a positive bank debit and non-negative charges');
+ if(currency==='GBP'&&bankDebit!==total)fail('GBP bank payment debit must equal the net sheet total. Enter separate charges in the charges field.');
+ const debit=bankDebit+charges,target=currency==='GBP'?total:debit;if(debit>MAX||target>MAX)fail('Target exceeds supported range');
+ const groups=new Map();
+ lines.forEach((x,i)=>{const key=folder(x.folder,stripTL);if(!groups.has(key))groups.set(key,{folder:key,originalFolders:new Set(),source:0,rows:[],sheetGBP:0,hasSheetGBP:true,positiveSource:0,negativeSource:0});
+  const g=groups.get(key);g.originalFolders.add(x.folder);g.source+=x.amount;g.rows.push(i);
+  if(x.amount>0)g.positiveSource+=x.amount;else g.negativeSource+=x.amount;
+  if(x.sheetGBP==null)g.hasSheetGBP=false;else g.sheetGBP+=x.sheetGBP;});
+ const folders=[...groups.values()],buckets=[];
+ folders.forEach((g,i)=>{if(g.positiveSource)buckets.push({i,source:g.positiveSource,sign:1});if(g.negativeSource)buckets.push({i,source:g.negativeSource,sign:-1});});
+ const alloc=currency==='GBP'?buckets.map(b=>b.source):allocate(buckets.map(b=>b.source),target);
+ const outLines=lines.map(x=>({...x,gbp:0}));
+ folders.forEach(g=>{g.target=0;g.positiveTarget=0;g.negativeTarget=0;g.originalFolders=[...g.originalFolders]});
+ buckets.forEach((b,k)=>{const g=folders[b.i],amount=alloc[k];
+  if(!Number.isSafeInteger(amount)||Math.sign(amount)!==b.sign||Math.abs(amount)>MAX)fail('Signed allocation for folder '+g.folder+' is zero or out of range; review the payment.');
+  g.target+=amount;if(b.sign>0)g.positiveTarget=amount;else g.negativeTarget=amount;
+  const indexes=g.rows.filter(j=>Math.sign(lines[j].amount)===b.sign);
+  const lineAlloc=currency==='GBP'?indexes.map(j=>lines[j].amount):allocate(indexes.map(j=>Math.abs(lines[j].amount)),Math.abs(amount)).map(v=>b.sign*v);
+  indexes.forEach((j,i)=>{if(!lineAlloc[i])fail('A payment line rounds to zero GBP; review the payment.');outLines[j].gbp=lineAlloc[i]});
+ });
+ if(folders.some(g=>Math.abs(g.target)>MAX)||folders.reduce((s,g)=>s+g.target,0)!==target)fail('Folder allocated totals do not reconcile');
  const duplicates=lines.filter((x,i)=>lines.findIndex(y=>folder(y.folder,stripTL)===folder(x.folder,stripTL)&&y.amount===x.amount&&y.invoice===x.invoice&&y.service===x.service)!==i).length;
  return {stripTL,currency,sourceTotal:total,bankDebit,charges,bankTotal:debit,target,rate:currency==='GBP'?1:total/target,folders,lines:outLines,duplicates};
 }
@@ -76,9 +104,21 @@ function subset(entries,target,limit=150000){
  }
  let options=(dp.get(target)||[]).filter(p=>p.length);return {status:options.length===0?'unmatched':options.length===1?'matched':'ambiguous',options};
 }
+function matchFolder(f,candidates){
+ // An explicit credit must actually match negative closing records; a
+ // net-positive-only alternative is not sufficient. Positive-only imports
+ // retain the existing exact net-matching behavior.
+ if(!f.negativeTarget)return subset(candidates,f.target);
+ const results=[subset(candidates.filter(c=>c.amount<0),f.negativeTarget)];
+ if(f.positiveTarget)results.push(subset(candidates.filter(c=>c.amount>0),f.positiveTarget));
+ if(results.some(x=>x.status==='complex'))return {status:'complex',options:[]};
+ if(results.some(x=>x.status==='unmatched'))return {status:'unmatched',options:[]};
+ if(results.some(x=>x.status==='ambiguous'))return {status:'ambiguous',options:[]};
+ return {status:'matched',options:[results.flatMap(x=>x.options[0])]};
+}
 function match(plan,closings){
  const ids=new Set();for(const c of closings){if(ids.has(c.id))fail('Duplicate closing ID: '+c.id);ids.add(c.id)}
- return plan.folders.map(f=>{const candidates=closings.filter(c=>folder(c.folder, plan.stripTL)===f.folder&&c.eligible!==false);return {...f,candidates,...subset(candidates,f.target)};});
+ return plan.folders.map(f=>{const candidates=closings.filter(c=>folder(c.folder,plan.stripTL)===f.folder&&c.eligible!==false);return {...f,candidates,...matchFolder(f,candidates)};});
 }
 const api={money,fmt,gbp,folder,parseDelimited,paymentBlocks,parseSheet,allocate,prepare,subset,match,tidy};if(typeof module!=='undefined'&&module.exports)module.exports=api;root.InvoiceEngine=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
