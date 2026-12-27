@@ -366,13 +366,38 @@
         }
         return result;
     }
+    function latestRows(jobs){
+        const map=new Map();
+        for(const j of jobs)map.set(j.row_id||j.id,j);
+        return [...map.values()];
+    }
+    const confirmed=j=>j.status==='created'&&/^[-A-Za-z0-9/]{1,80}$/.test(tidy(j.record_number))&&/\d/.test(j.record_number);
+    function savedPair(batch,jobs) {
+        if(batch.id!=='42d276a1-59a9-464f-91f4-7aa7d985c189'||batch.row_count!==2)return null;
+        const pair=jobs.filter(j=>!LIVE_TERMINAL_REVIEW.has(j.status)).sort((a,b)=>Number(a.plan?.group_sequence)-Number(b.plan?.group_sequence));
+        if(pair.length!==2||!pair[0].plan?.repeat_group_id||pair[0].plan.repeat_group_id!==pair[1].plan?.repeat_group_id||
+           pair[1].plan.predecessor_job_id!==pair[0].id)return null;
+        return pair.every((j,i)=>j.id&&j.folder===pair[0].folder&&j.supplier_invoice===pair[0].supplier_invoice&&
+            j.status===['unknown','queued'][i]&&!j.plan.saved_only&&!j.record_number&&
+            j.plan.service_section===['visa','transport'][i]&&j.plan.service_key&&
+            j.plan.base_currency==='CAD'&&Number(j.plan.buying)>0&&
+            Number(j.plan.selling)===Number(j.plan.buying)&&Number(j.plan.commission)===0)?pair:null;
+    }
     function livePanel(batch,rows,jobs,jobError,enabled,options) {
+        const recovery=savedPair(batch,jobs);
+        const previous=jobs.length;
+        jobs=latestRows(jobs);
         const trmStatus={queued:'Queued',verifying:'Verifying',saving:'Saving service',saved:'Service saved',
             closing:'Posting closing',created:'Closed',needs_review:'Review required',unknown:'Inspect TRM — do not retry',cancelled:'Cancelled'};
         return `<section style="margin-top:18px"><h3>Live closing approval</h3>
+            ${previous>jobs.length?'<p class="muted">Showing the latest attempt per service. Earlier attempts remain in the audit history.</p>':''}
             ${jobs.length?`<div class="table-wrap"><table><thead><tr><th>Folder</th><th>Invoice</th><th>Section</th><th>Closing amount</th><th>Status</th><th>TRM record</th></tr></thead><tbody>
             ${jobs.map(j=>`<tr><td>${esc(j.folder)}</td><td>${esc(j.supplier_invoice)}</td><td>${esc(j.plan?.service_section||'others')}</td><td>${esc(j.plan?.base_currency)} ${esc(j.plan?.buying)}</td><td>${esc(trmStatus[j.status]||j.status)}<small style="display:block">${esc(j.status_message)}</small></td><td>${esc(j.record_number||'—')}</td></tr>`).join('')}</tbody></table></div>`:''}
-            ${jobError?`<p class="trm-notice error">Live queue unavailable. Approval is blocked: ${esc(jobError)}</p>`:
+            ${enabled&&!jobError&&recovery?`
+                <div class="trm-notice warn"><b>Close saved services · ${esc(batch.supplier)} · ${esc(recovery[0].folder)} · ${esc(recovery[0].supplier_invoice)}</b>
+                <p>Use only after removing both prior receipts in TRM. SPMS will verify the saved rows, then close visa CAD ${esc(recovery[0].plan.buying)} and transport CAD ${esc(recovery[1].plan.buying)}. Selling equals buying. Commission CAD 0.00. Date ${esc(batch.closing_date)}. No booking edits.</p>
+                <button type="button" id="clSavedPair" class="btn btn-primary">Verify and close both saved rows · CAD ${minorString(moneyMinor(recovery[0].plan.buying)+moneyMinor(recovery[1].plan.buying))}</button></div>`:
+              jobError?`<p class="trm-notice error">Live queue unavailable. Approval is blocked: ${esc(jobError)}</p>`:
               !enabled?'<p class="muted">Live posting is disabled. Verified drafts may be prepared.</p>':
               jobs.some(j=>LIVE_ACTIVE.has(j.status))?'<p class="muted">An authorized closing is queued or in progress, or its outcome needs reconciliation. Refresh to check its status. Do not submit again.</p>':
               options.length?`<p class="muted">Review the exact amounts, then authorize actual TRM posting. The scheduled worker processes each authorized group in order.</p>
@@ -454,7 +479,7 @@
 
             if (job) {
 
-                note = job.status + ' · ' +
+                note = confirmed(job)?'Closed · TRM #'+job.record_number:job.status + ' · ' +
                     (job.status_message || '');
 
             } else if (ready) {
@@ -706,7 +731,7 @@
             </p>
 
             ${
-                !options.length
+                !options.length && !jobs.some(j=>!LIVE_TERMINAL_REVIEW.has(j.status))
                     ? `
                     <button
                         type="button"
@@ -735,6 +760,7 @@
         area.innerHTML=`
             <div class="trm-panel">
                 <div class="trm-panel-head"><h2>TRM Closings</h2><span class="trm-badge warn" id="clStatus">Checking database…</span></div>
+                <div id="clReceipts" role="status" aria-live="polite" style="position:fixed;z-index:10000;bottom:18px;right:18px;width:min(420px,90vw);max-height:50vh;overflow:auto"></div>
                 <div id="clBackendProgress" role="status" style="padding:12px;border:1px solid #d9d1cb;border-radius:8px;margin:12px 0">Loading backend status…</div><p class="muted" id="clPostingInfo">Prepare payment batches, scan TRM folders and approve verified closings.</p>
                 <div class="trm-actions" role="group" aria-label="Closing type">
                     <button type="button" class="btn btn-primary" id="clSupplierMode">Supplier Payment Closings</button>
@@ -884,12 +910,31 @@
             const e=$('clDetailMessage');
             if(e){e.hidden=false;e.className='trm-notice '+kind;e.textContent=text;}
         }
-        async function dispatchClosing(batchId) {
-            try {
-                const {data,error}=await client().functions.invoke('spms-trm-dispatch',{body:{closing_batch_id:batchId}});
-                if(error) throw error;
-                return data?.dispatched ? ' GitHub worker requested.' : ' '+(data?.message||'Dispatch not confirmed; use scheduled worker.');
-            } catch (_) { return ' Dispatch unavailable; request remains queued. Run GitHub workflow in process mode.'; }
+        // Queue inserts are already watched by the database dispatcher.
+        async function dispatchClosing(){return ' Waiting for the database worker.';}
+        const watchKey='spms.pending.closings.'+ctx.current.id;
+        let watched=new Set();
+        try{watched=new Set(JSON.parse(sessionStorage.getItem(watchKey)||'[]'));}catch{}
+        function observe(jobs){
+            if(!active())return;
+            for(const j of jobs){
+                if(!j.id)continue;
+                if(['queued','verifying','saving','saved','closing'].includes(j.status))watched.add(j.id);
+                if(LIVE_TERMINAL_REVIEW.has(j.status))watched.delete(j.id);
+                if(!confirmed(j)||!watched.delete(j.id))continue;
+                const el=document.createElement('div');
+                el.style.cssText='padding:16px;margin:6px;background:#14553e;color:white;border-radius:10px;box-shadow:0 4px 18px #0003;line-height:1.6';
+                const dismiss=document.createElement('button');
+                dismiss.type='button';dismiss.textContent='×';dismiss.setAttribute('aria-label','Dismiss receipt');
+                dismiss.style.cssText='float:right;color:white;background:transparent;border:none;font-size:20px;cursor:pointer';
+                dismiss.onclick=()=>el.remove();
+                const title=document.createElement('strong');
+                title.textContent='Closing confirmed · TRM #'+j.record_number;
+                el.append(dismiss,title,document.createElement('br'),document.createTextNode(
+                    [j.plan?.service_section||'Others',j.folder,j.supplier_invoice,j.plan?.base_currency+' '+j.plan?.buying].join(' · ')));
+                $('clReceipts').append(el);
+            }
+            try{sessionStorage.setItem(watchKey,JSON.stringify([...watched].slice(-200)));}catch{}
         }
         let polling=false, lastDetailSignature=null;
         async function pollProgress(){
@@ -897,19 +942,20 @@
             polling=true;
             try {
                 const {data:w,error}=await client().rpc('spms_trm_worker_status');
-                if(error)throw error;
                 const stamp=w?.last_poll_at;
                 const time=stamp?new Date(stamp).toLocaleString('en-GB',{timeZone:'Asia/Karachi'}):'Not reported';
                 let html='<b>Live backend progress</b><p>Shared worker: '+esc(w?.state||'Unknown')+' · Last heartbeat: '+esc(time)+' PKT</p>';
                 if(stamp&&Date.now()-Date.parse(stamp)>20*60000)html+='<p>Heartbeat overdue; worker activity not confirmed.</p>';
                 if(openBatchId){
                     const id=openBatchId;
-                    const [br,jr]=await Promise.all([client().from('spms_trm_closing_batches').select(batchColumns).eq('id',id).single(),client().from('spms_trm_closing_live_jobs').select('id,status,status_message').eq('batch_id',id).limit(1000)]);
+                    const [br,jr]=await Promise.all([client().from('spms_trm_closing_batches').select(batchColumns).eq('id',id).single(),client().from('spms_trm_closing_live_jobs').select('id,row_id,folder,supplier_invoice,plan,status,status_message,record_number,created_at').eq('batch_id',id).order('created_at',{ascending:true}).limit(1000)]);
                     if(br.error||jr.error)throw Error(br.error?.message||jr.error?.message);
                     if(id!==openBatchId)return;
-                    const jobs=jr.data||[], done=jobs.filter(j=>j.status==='created').length;
-                    html+='<p>Batch: '+esc(br.data.batch_reference)+' · '+esc(br.data.status)+' · '+esc(br.data.status_message||'')+'</p>';
-                    if(jobs.length)html+='<p>Confirmed closed: '+done+' / '+jobs.length+' authorized jobs</p><progress max="'+jobs.length+'" value="'+done+'"></progress>'+jobs.map(j=>'<div>'+esc(j.status)+' · '+esc(j.status_message||'')+'</div>').join('');
+                    if(!Array.isArray(jr.data)||jr.data.length>=1000)throw Error('Incomplete closing history');
+                    const jobs=latestRows(jr.data),done=jobs.filter(confirmed).length,total=br.data.row_count;
+                    observe(jobs);
+                    html+='<p>'+esc(br.data.batch_reference)+' · '+esc(done===total?'Closed':jobs.length?'Closing progress':br.data.status)+'</p>';
+                    if(jobs.length)html+='<p>Confirmed closed: '+done+' / '+total+' services</p><progress max="'+total+'" value="'+done+'"></progress>'+jobs.map(j=>'<div>'+esc(j.plan?.service_section||'Others')+' · '+esc(confirmed(j)?'Closed · TRM #'+j.record_number:j.status+' · '+j.status_message)+'</div>').join('');
                     else html+='<p>Scan progress is reported at batch completion; no row percentage available yet.</p>';
                     const sig=JSON.stringify([id,br.data.updated_at,jobs]);
                     if(sig!==lastDetailSignature&&!detailBusy&&!detailDirty){lastDetailSignature=sig;await refreshHistory(true);}
@@ -959,6 +1005,8 @@
                     jobs=liveRows;
                 }catch(e){jobError=e.message;}
                 if(!active()||seq!==detailSeq)return;
+                if(!jobError)observe(latestRows(jobs));
+                const completeJobs=!jobError&&rows.length>0&&rows.every(r=>jobs.some(j=>j.row_id===r.id&&confirmed(j)));
                 detailDirty = false;
                 const hasProtectedJobs=jobs.some(j=>!LIVE_TERMINAL_REVIEW.has(j.status));
                 const editable = settingsOK && !hasProtectedJobs && !(liveEnabled&&jobError) && inactiveStatuses.has(batch.status);
@@ -991,12 +1039,12 @@
                     </div>
                 </div>
                 <div class="trm-details">
-                    <div><small>Batch status</small><b>${esc(batch.status)}</b></div>
+                    <div><small>Batch status</small><b>${esc(completeJobs?'Closed':batch.status)}</b></div>
                     <div><small>Supplier</small><b>${esc(batch.supplier)}</b></div>
                     <div><small>Rows</small><b>${rows.length}</b></div>
                     <div><small>Closing date</small><b>${esc(batch.closing_date || 'Per row closing month')}</b></div>
                 </div>
-                <p class="muted">${esc(batch.status_message || (liveEnabled?'Live posting requires explicit approval.':'Live posting disabled.'))}</p>
+                <p class="muted">${esc(completeJobs?'All services have verified TRM receipts.':jobs.length?'Current service status is shown below.':batch.status_message || (liveEnabled?'Live posting requires explicit approval.':'Live posting disabled.'))}</p>
                 <div id="clDetailMessage" role="status" hidden></div>
                 ${closingReview(rows,jobs,options)}
                 ${livePanel(batch,rows,jobs,jobError,liveEnabled,options)}
@@ -1036,6 +1084,20 @@
                 `;
 
                 $('clDetailRefresh').onclick = async() => {await settings();await refreshHistory(true);};
+                const saved=$('clSavedPair');
+                if(saved)saved.onclick=async()=>{
+                    const pair=savedPair(batch,jobs);
+                    if(!pair||!active()||detailBusy||!liveEnabled||jobError||detailDirty)return;
+                    detailBusy=true;saved.disabled=true;
+                    let msg,kind='good';
+                    try{
+                        const {data,error}=await client().rpc('spms_close_saved_pair_v1',{p_batch_id:batch.id,p_visa:pair[0].id,p_transport:pair[1].id});
+                        if(error)throw Error(error.message);
+                        if(data?.status!=='queued'||data.batch_id!==batch.id||!data.group_id)throw Error('Queue response unverified');
+                        msg='Both saved services queued for verification. Waiting for TRM receipts.';
+                    }catch(e){msg='Check the live jobs before retrying. '+e.message;kind='error';}
+                    finally{detailBusy=false;if(active()&&openBatchId===batch.id){await showBatch(batch.id);setDetailMessage(msg,kind);}}
+                };
                 $('clExport').onclick = () => { if (active()) downloadBatch(batch,rows); };
                 options.forEach((o,i)=>{
                     $('clLiveApprove'+i).onclick=async()=>{
@@ -1056,6 +1118,7 @@
                                String(data.folder)!==o.folder||!Array.isArray(data.jobs)||data.jobs.length!==o.lines.length||
                                moneyMinor(data.group_total)!==moneyMinor(o.total)):!data.job_id))
                                 throw Error('Authorization response could not be verified.');
+                            observe((o.repeated?data.jobs:[data]).map(j=>({id:j.job_id,status:'queued'})));
                             msg='Live closing authorized and queued.'+await dispatchClosing(batch.id);
                         }catch(e){msg='Authorization not confirmed: '+e.message+' Review live jobs before attempting any new request.';kind='error';}
                         finally{
