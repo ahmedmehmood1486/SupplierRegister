@@ -1041,10 +1041,8 @@
                     $('clLiveApprove'+i).onclick=async()=>{
                         if(!active()||!liveEnabled||detailBusy||detailDirty)return;
                         const phrase=o.repeated?'POST REAL TRM CLOSING GROUP':'POST REAL TRM CLOSING';
-                        const approval=root.prompt('Authorize actual TRM posting?\n'+batch.supplier+' · Folder '+o.folder+'\n'+
-                            o.lines.map(l=>l.section+(l.supplierId?' · Supplier ID '+l.supplierId:'')+' · '+l.invoice+' · '+o.currency+' '+l.buying).join('\n')+
-                            '\nTotal '+o.currency+' '+o.total+'\nType '+phrase);
-                        if(approval!==phrase)return;
+
+                       
                         detailBusy=true;
                         pane.querySelectorAll('button,input,select').forEach(e=>e.disabled=true);
                         let msg='Live closing authorized and queued. Run the GitHub worker in process mode or wait for its scheduled run.',kind='good';
