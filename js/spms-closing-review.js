@@ -384,7 +384,7 @@
         return [...map.values()];
     }
     const confirmed=j=>j.status==='created'&&/^[-A-Za-z0-9/]{1,80}$/.test(tidy(j.record_number))&&/\d/.test(j.record_number);
-    function livePanel(batch,rows,jobs,jobError,enabled,options) {
+    function livePanel(batch,rows,jobs,jobError,enabled,options,completeJobs=false) {
         const previous=jobs.length;
         jobs=latestRows(jobs);
         const trmStatus={queued:'Queued',verifying:'Verifying',saving:'Saving service',saved:'Service saved',
@@ -393,7 +393,7 @@
             ${previous>jobs.length?'<p class="muted">Showing the latest attempt per service. Earlier attempts remain in the audit history.</p>':''}
             ${jobs.length?`<div class="table-wrap"><table><thead><tr><th>Folder</th><th>Invoice</th><th>Section</th><th>Closing amount</th><th>Status</th><th>TRM record</th></tr></thead><tbody>
             ${jobs.map(j=>`<tr><td>${esc(j.folder)}</td><td>${esc(j.supplier_invoice)}</td><td>${esc(j.plan?.service_section||'others')}</td><td>${esc(j.plan?.base_currency)} ${esc(j.plan?.buying)}</td><td>${esc(trmStatus[j.status]||j.status)}<small style="display:block">${esc(j.status_message)}</small></td><td>${esc(j.record_number||'—')}</td></tr>`).join('')}</tbody></table></div>`:''}
-            ${jobError?`<p class="trm-notice error">Live queue unavailable. Approval is blocked: ${esc(jobError)}</p>`:
+            ${completeJobs?'<p class="muted">All rows closed. No further submission is required.</p>':jobError?`<p class="trm-notice error">Live queue unavailable. Approval is blocked: ${esc(jobError)}</p>`:
               !enabled?'<p class="muted">Live posting is disabled. Verified drafts may be prepared.</p>':
               jobs.some(j=>LIVE_ACTIVE.has(j.status))?'<p class="muted">An authorized closing is queued or in progress, or its outcome needs reconciliation. Refresh to check its status. Do not submit again.</p>':
               options.length?`<p class="muted">Review the exact amounts, then authorize actual TRM posting. The scheduled worker processes each authorized group in order.</p>
@@ -532,6 +532,13 @@ if (
     );
 }
 
+            // Once posted, use the commission verified against the TRM receipt.
+            if(job && confirmed(job)) {
+                try {
+                    const postedCommission=moneyMinor(job.plan?.commission);
+                    loss=minorString(postedCommission<0n?-postedCommission:0n);
+                } catch { loss=null; }
+            }
             const commission = p?.changed_controls?.find(
                 c => c.id === 'COMMISSION' &&
                      c.name === 'f[comm]'
@@ -739,7 +746,7 @@ if (
 
             </style>
 
-            <h3>Closing Review</h3><small>Review 7 · Live posting requires confirmation</small>
+            <h3>Closing Review</h3><small>Review 8 · Inhand shows the original scan balance</small>
 
             <div class="table-wrap">
 
@@ -789,7 +796,7 @@ if (
 
             <p class="muted">
                 Inhand is shared by rows in the same folder.
-                Loss is a preview.
+                Loss is estimated until a receipt is verified.
             </p>
 
             ${
@@ -1128,8 +1135,9 @@ if (
                 </div>
                 <p class="muted">${esc(completeJobs?'All services have verified TRM receipts.':jobs.length?'Current service status is shown below.':batch.status_message || (liveEnabled?'Live posting requires explicit approval.':'Live posting disabled.'))}</p>
                 <div id="clDetailMessage" role="status" hidden></div>
+                ${completeJobs?'<style>#clBatchRows #spmsClosingActionPanel{display:none!important}</style>':''}
                 ${closingReview(rows,jobs,options)}
-                ${livePanel(batch,rows,jobs,jobError,liveEnabled,options)}
+                ${livePanel(batch,rows,jobs,jobError,liveEnabled,options,completeJobs)}
                 <details><summary style="cursor:pointer;margin:12px 0">Scan details and original remarks</summary>
                 <div class="table-wrap"><table><thead><tr>
                     <th>Row</th><th>Folder</th><th>Invoice</th><th>Source amount</th>
@@ -1324,8 +1332,23 @@ if (
                 if(error)throw Error(error.message);
                 if(!active()||seq!==historySeq)return;
                 const history=data||[];
+                const closed=new Set();
+                if(history.length){
+                    const response=await client().from('spms_trm_closing_live_jobs')
+                        .select('batch_id,row_id,status,record_number').in('batch_id',history.map(b=>b.id))
+                        .neq('status','cancelled').limit(1000);
+                    if(!active()||seq!==historySeq)return;
+                    if(!response.error&&Array.isArray(response.data)&&response.data.length<1000){
+                        for(const batch of history){
+                            const records=response.data.filter(j=>j.batch_id===batch.id&&j.status!=='needs_review');
+                            if(records.length>0&&records.length===Number(batch.row_count)&&records.every(j=>j.row_id&&confirmed(j))&&
+                               new Set(records.map(j=>j.row_id)).size===records.length&&new Set(records.map(j=>j.record_number)).size===records.length)
+                                closed.add(batch.id);
+                        }
+                    }
+                }
                 if(!history.length) { $('clHistory').textContent='No closing batches yet.'; return; }
-                $('clHistory').innerHTML='<div class="table-wrap"><table><thead><tr><th>Batch reference</th><th>Mode</th><th>Supplier</th><th>Rows</th><th>Status</th><th></th></tr></thead><tbody>'+history.map((b,i)=>`<tr><td>${esc(b.batch_reference)}</td><td>${b.mode==='commission'?'Commission':'Supplier payment'}</td><td>${esc(b.supplier)}</td><td>${esc(b.row_count)}</td><td>${esc(b.status)}</td><td><button type="button" class="btn btn-light btn-small" data-batch-index="${i}">View</button></td></tr>`).join('')+'</tbody></table></div>';
+                $('clHistory').innerHTML='<div class="table-wrap"><table><thead><tr><th>Batch reference</th><th>Mode</th><th>Supplier</th><th>Rows</th><th>Status</th><th></th></tr></thead><tbody>'+history.map((b,i)=>`<tr><td>${esc(b.batch_reference)}</td><td>${b.mode==='commission'?'Commission':'Supplier payment'}</td><td>${esc(b.supplier)}</td><td>${esc(b.row_count)}</td><td>${esc(closed.has(b.id)?"Closed":b.status)}</td><td><button type="button" class="btn btn-light btn-small" data-batch-index="${i}">View</button></td></tr>`).join('')+'</tbody></table></div>';
                 $('clHistory').querySelectorAll('[data-batch-index]').forEach(b=>b.onclick=()=>showBatch(history[Number(b.dataset.batchIndex)].id));
                 if(refreshDetail&&openBatchId&&!detailBusy)await showBatch(openBatchId);
             } catch(e) { if(active()&&seq===historySeq)$('clHistory').textContent='Closing history unavailable: '+e.message; }
