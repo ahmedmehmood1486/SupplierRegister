@@ -1,5 +1,6 @@
 /* SPMS TRM Closings — batch drafts, FX, scans and explicit admin approval.
    Uses existing authenticated RPCs; never writes directly to TRM or claims jobs. */
+
 (function(root) {
     'use strict';
 
