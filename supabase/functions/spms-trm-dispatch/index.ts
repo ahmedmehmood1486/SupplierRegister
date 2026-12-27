@@ -29,11 +29,18 @@ Deno.serve(async (req: Request) => {
     if (userError || !user) return reply({error:"Invalid SPMS session."},401);
     const { data: isAdmin, error: adminError } = await client.rpc("spms_trm_has_access");
     if (adminError || isAdmin !== true) return reply({error:"Admin access required."},403);
-    const { job_id } = await req.json();
-    if (typeof job_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(job_id))
-      return reply({error:"Invalid queue job ID."},400);
-    const { data: job, error: jobError } = await client.from("spms_trm_invoice_jobs").select("id,status").eq("id",job_id).maybeSingle();
-    if (jobError || !job || !["queued","approved"].includes(job.status)) return reply({error:"Job is not eligible for dispatch."},409);
+    const { job_id, closing_batch_id } = await req.json();
+    const id = closing_batch_id ?? job_id;
+    if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+      return reply({error:"Invalid queue ID."},400);
+    if (closing_batch_id != null) {
+      const {data:batch,error:be}=await client.from("spms_trm_closing_batches").select("id,status").eq("id",id).maybeSingle();
+      const {data:jobs,error:je}=await client.from("spms_trm_closing_live_jobs").select("id").eq("batch_id",id).eq("status","queued").limit(1);
+      if(be||je||!batch||(batch.status!=="queued"&&!jobs?.length))return reply({error:"Closing request not eligible for dispatch."},409);
+    } else {
+      const {data:job,error:jobError}=await client.from("spms_trm_invoice_jobs").select("id,status").eq("id",id).maybeSingle();
+      if(jobError||!job||!["queued","approved"].includes(job.status))return reply({error:"Job is not eligible for dispatch."},409);
+    }
     const owner = env("GITHUB_REPO_OWNER"), repo = env("GITHUB_REPO_NAME"), token = env("GITHUB_DISPATCH_TOKEN"), branch = env("GITHUB_REPO_BRANCH") || "main";
     if (!owner || !repo || !token || !/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
       return reply({queued:true,dispatched:false,message:"Queued. Configure GitHub dispatch or manually run the process workflow."});
