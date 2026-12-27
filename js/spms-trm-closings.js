@@ -381,7 +381,7 @@
                 <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Section</th><th>Buying</th><th>Selling</th><th>Commission</th></tr></thead><tbody>
                   ${o.lines.map(l=>`<tr><td>${esc(l.invoice)}</td><td>${esc(l.section)}${l.supplierId?' · Supplier ID '+esc(l.supplierId):''}</td><td>${esc(o.currency)} ${esc(l.buying)}</td><td>${esc(o.currency)} ${esc(l.selling)}</td><td>${esc(l.commission)}</td></tr>`).join('')}</tbody></table></div>
                 <p><b>Total: ${esc(o.currency)} ${esc(o.total)}</b> · Projected balance: ${esc(o.currency)} ${esc(o.remaining)}</p>
-                <button class="btn btn-primary" type="button" id="clLiveApprove${i}">Authorize and queue ${o.lines.length} live closing${o.lines.length===1?'':'s'}</button></div>`).join('')}`:
+                <button class="btn btn-primary" type="button" id="clLiveApprove${i}">Reviewed – Proceed with Actual Closing (${o.lines.length} rows)</button></div>`).join('')}`:
               '<p class="muted">No new verified, zero-loss closing is ready for authorization. Complete the scan or review existing live jobs.</p>'}
             </section>`;
     }
@@ -398,7 +398,7 @@
         area.innerHTML=`
             <div class="trm-panel">
                 <div class="trm-panel-head"><h2>TRM Closings</h2><span class="trm-badge warn" id="clStatus">Checking database…</span></div>
-                <p class="muted" id="clPostingInfo">Prepare payment batches, scan TRM folders and approve verified closings.</p>
+                <div id="clBackendProgress" role="status" style="padding:12px;border:1px solid #d9d1cb;border-radius:8px;margin:12px 0">Loading backend status…</div><p class="muted" id="clPostingInfo">Prepare payment batches, scan TRM folders and approve verified closings.</p>
                 <div class="trm-actions" role="group" aria-label="Closing type">
                     <button type="button" class="btn btn-primary" id="clSupplierMode">Supplier Payment Closings</button>
                     <button type="button" class="btn btn-light" id="clCommissionMode">Commission &amp; Loss Closings</button>
@@ -547,6 +547,40 @@
             const e=$('clDetailMessage');
             if(e){e.hidden=false;e.className='trm-notice '+kind;e.textContent=text;}
         }
+        async function dispatchClosing(batchId) {
+            try {
+                const {data,error}=await client().functions.invoke('spms-trm-dispatch',{body:{closing_batch_id:batchId}});
+                if(error) throw error;
+                return data?.dispatched ? ' GitHub worker requested.' : ' '+(data?.message||'Dispatch not confirmed; use scheduled worker.');
+            } catch (_) { return ' Dispatch unavailable; request remains queued. Run GitHub workflow in process mode.'; }
+        }
+        let polling=false, lastDetailSignature=null;
+        async function pollProgress(){
+            if(!active()||polling)return;
+            polling=true;
+            try {
+                const {data:w,error}=await client().rpc('spms_trm_worker_status');
+                if(error)throw error;
+                const stamp=w?.last_poll_at;
+                const time=stamp?new Date(stamp).toLocaleString('en-GB',{timeZone:'Asia/Karachi'}):'Not reported';
+                let html='<b>Live backend progress</b><p>Shared worker: '+esc(w?.state||'Unknown')+' · Last heartbeat: '+esc(time)+' PKT</p>';
+                if(stamp&&Date.now()-Date.parse(stamp)>20*60000)html+='<p>Heartbeat overdue; worker activity not confirmed.</p>';
+                if(openBatchId){
+                    const id=openBatchId;
+                    const [br,jr]=await Promise.all([client().from('spms_trm_closing_batches').select(batchColumns).eq('id',id).single(),client().from('spms_trm_closing_live_jobs').select('id,status,status_message').eq('batch_id',id).limit(1000)]);
+                    if(br.error||jr.error)throw Error(br.error?.message||jr.error?.message);
+                    if(id!==openBatchId)return;
+                    const jobs=jr.data||[], done=jobs.filter(j=>j.status==='created').length;
+                    html+='<p>Batch: '+esc(br.data.batch_reference)+' · '+esc(br.data.status)+' · '+esc(br.data.status_message||'')+'</p>';
+                    if(jobs.length)html+='<p>Confirmed closed: '+done+' / '+jobs.length+' authorized jobs</p><progress max="'+jobs.length+'" value="'+done+'"></progress>'+jobs.map(j=>'<div>'+esc(j.status)+' · '+esc(j.status_message||'')+'</div>').join('');
+                    else html+='<p>Scan progress is reported at batch completion; no row percentage available yet.</p>';
+                    const sig=JSON.stringify([id,br.data.updated_at,jobs]);
+                    if(sig!==lastDetailSignature&&!detailBusy&&!detailDirty){lastDetailSignature=sig;await refreshHistory(true);}
+                }
+                if(active())$('clBackendProgress').innerHTML=html;
+            }catch(e){if(active())$('clBackendProgress').textContent='Backend status unavailable: '+e.message;}
+            finally{polling=false;}
+        }
         async function showBatch(batchId) {
             if (!active() || detailBusy) return;
             if (detailDirty) {
@@ -683,6 +717,7 @@
                                String(data.folder)!==o.folder||!Array.isArray(data.jobs)||data.jobs.length!==o.lines.length||
                                moneyMinor(data.group_total)!==moneyMinor(o.total)):!data.job_id))
                                 throw Error('Authorization response could not be verified.');
+                            msg='Live closing authorized and queued.'+await dispatchClosing(batch.id);
                         }catch(e){msg='Authorization not confirmed: '+e.message+' Review live jobs before attempting any new request.';kind='error';}
                         finally{
                             detailBusy=false;
@@ -754,6 +789,7 @@
                              (data.status !== 'draft' || data.row_count !== rows.length))) {
                             throw Error('Database response could not be verified.');
                         }
+                        if(rpc.endsWith('_request_scan'))msg+=await dispatchClosing(batch.id);
                     } catch (e) {
                         msg='Request not confirmed: '+e.message+' Review the refreshed batch before retrying.';
                         kind='error';
@@ -862,6 +898,8 @@
         }
         chooseMode(mode);
         void settings().then(()=>refreshHistory()); void refreshApprovers();
+        void pollProgress();
+        const progressTimer=setInterval(()=>{if(!area.isConnected){clearInterval(progressTimer);return;}void pollProgress();},2000);
     }
 
     const api={render,parseRows,amountCell,totals,rowsCSV,fxFields,convertedAmount,displayFx,approvalOptions};
