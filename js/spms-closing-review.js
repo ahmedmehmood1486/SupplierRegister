@@ -424,6 +424,7 @@
         const source = [];
         const base = [];
         const seen = new Set();
+       const folderBalances = new Map();
 
         const body = rows.map(r => {
 
@@ -457,18 +458,83 @@
 
             seen.add(r.folder);
 
-            let loss = d.negative_balance_loss_preview;
+            // Calculate provisional loss independently of posting approval.
+let loss = d.negative_balance_loss_preview;
 
-            if (
-                verified &&
-                plan?.commission != null &&
-                Number.isFinite(+plan.commission)
-            ) {
-                loss = Math.max(
-                    0,
-                    -Number(plan.commission)
-                );
-            }
+const folderKey = String(r.folder);
+const balanceValue = d.available_balance_observed;
+
+try {
+    if (
+        balanceValue != null &&
+        balanceValue !== '' &&
+        amount != null &&
+        amount !== '' &&
+        currency &&
+        currency === r.base_currency
+    ) {
+        const cost = moneyMinor(amount);
+        const observedBalance = moneyMinor(balanceValue);
+
+        if (!folderBalances.has(folderKey)) {
+            folderBalances.set(folderKey, {
+                remaining: observedBalance,
+                opening: observedBalance,
+                currency: currency,
+                valid: true
+            });
+        }
+
+        const state = folderBalances.get(folderKey);
+
+        if (
+            state.currency !== currency ||
+            state.opening !== observedBalance ||
+            cost < 0n ||
+            confirmed(job || {})
+        ) {
+            state.valid = false;
+        }
+
+        if (state.valid) {
+            const available =
+                state.remaining > 0n
+                    ? state.remaining
+                    : 0n;
+
+            const calculatedLoss =
+                cost > available
+                    ? cost - available
+                    : 0n;
+
+            state.remaining =
+                available > cost
+                    ? available - cost
+                    : 0n;
+
+            loss = minorString(calculatedLoss);
+        }
+    }
+} catch (error) {
+    folderBalances.delete(folderKey);
+    console.warn(
+        'SPMS loss preview unavailable:',
+        folderKey,
+        error.message
+    );
+}
+
+// Verified backend commission takes priority.
+if (
+    verified &&
+    plan?.commission != null &&
+    Number.isFinite(+plan.commission)
+) {
+    loss = Math.max(
+        0,
+        -Number(plan.commission)
+    );
+}
 
             const commission = p?.changed_controls?.find(
                 c => c.id === 'COMMISSION' &&
