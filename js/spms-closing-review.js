@@ -739,7 +739,7 @@ if (
 
             </style>
 
-            <h3>Closing Review</h3>
+            <h3>Closing Review</h3><small>Review 7 · Live posting requires confirmation</small>
 
             <div class="table-wrap">
 
@@ -808,6 +808,26 @@ if (
         </section>
         `;
 
+    }
+
+    function confirmClosing(batch, group) {
+        return new Promise(resolve=>{
+            const dialog=document.createElement('dialog');
+            dialog.setAttribute('aria-labelledby','clConfirmTitle');
+            dialog.style.cssText='width:min(510px,90vw);padding:24px;border:1px solid #ddd;border-radius:16px;color:#25201e;background:white;box-shadow:0 16px 60px #0003';
+            dialog.innerHTML='<h3 id="clConfirmTitle" style="margin-top:0">Confirm actual TRM closing</h3>'+
+                '<p><b>'+esc(batch.supplier)+'</b><br>Folder '+esc(group.folder)+' · '+esc(batch.closing_date)+'</p>'+
+                group.lines.map(l=>'<p>'+esc(l.invoice)+' · '+esc(l.section)+' · '+esc(group.currency)+' '+esc(l.buying)+' · Commission '+esc(l.commission)+'</p>').join('')+
+                '<p><b>Total '+esc(group.currency)+' '+esc(group.total)+'</b><br>Projected balance '+esc(group.currency)+' '+esc(group.remaining)+'</p>'+
+                '<p>Confirming queues a live closing through SPMS. Check the job status before any further request.</p>'+
+                '<div style="display:flex;justify-content:flex-end;gap:12px"><button type="button" class="btn btn-light" autofocus>Cancel</button><button type="button" class="btn btn-primary">Confirm and queue closing</button></div>';
+            const [cancel,submit]=dialog.querySelectorAll('button');
+            cancel.onclick=()=>dialog.close('cancel');
+            submit.onclick=()=>{submit.disabled=true;dialog.close('submit')};
+            dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='submit')};
+            document.body.append(dialog);
+            try{dialog.showModal()}catch{dialog.remove();resolve(false)}
+        });
     }
 
     function render(host,ctx) {
@@ -1148,8 +1168,14 @@ if (
                 $('clDetailRefresh').onclick = async() => {await settings();await refreshHistory(true);};
                 $('clExport').onclick = () => { if (active()) downloadBatch(batch,rows); };
                 options.forEach((o,i)=>{
-                    $('clLiveApprove'+i).onclick=async()=>{
-                        if(!active()||!liveEnabled||detailBusy||detailDirty)return;
+                    const approve=$('clLiveApprove'+i);
+                    if(!approve)return;
+                    approve.onclick=async()=>{
+                        if(!active()||!liveEnabled||detailBusy||detailDirty||approve.disabled||!approve.isConnected||seq!==detailSeq||openBatchId!==batch.id)return;
+                        detailBusy=true;
+                        try{if(!await confirmClosing(batch,o))return;}finally{detailBusy=false;}
+                        if(!active()||!liveEnabled||detailDirty||approve.disabled||!approve.isConnected||seq!==detailSeq||openBatchId!==batch.id)return;
+                        setDetailMessage('Submitting for verification. Please wait for the queue status.','warn');
                         const phrase=o.repeated?'POST REAL TRM CLOSING GROUP':'POST REAL TRM CLOSING';
 
                        
