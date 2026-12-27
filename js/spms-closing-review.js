@@ -310,6 +310,17 @@
             if(!/^\d{1,30}$/.test(folder)||group.length>10||
                 jobs.some(j=>String(j.folder)===folder&&!LIVE_TERMINAL_REVIEW.has(j.status)))continue;
             const repeated=group.length>1;
+            const saved=group.some(r=>r.scan_result?.service_draft_preflight?.saved_only===true);
+            if(saved){
+                const first=group[0].scan_result?.service_draft_preflight;
+                if(group.length!==2||!group.every((r,i)=>{
+                    const p=r.scan_result?.service_draft_preflight;
+                    return p?.saved_only===true&&p.status==='saved_values_verified'&&p.section===['visa','transport'][i]&&
+                        r.supplier_invoice===group[0].supplier_invoice&&p.selected_supplier_id===first?.selected_supplier_id&&
+                        Array.isArray(p.baseline_receipts)&&JSON.stringify(p.baseline_receipts)===JSON.stringify(first?.baseline_receipts)&&
+                        ['visa','transport'].every(k=>r.scan_result.service_sections?.[k]?.matched_unlocked_rows===1);
+                })) continue;
+            }
             const lines=[],keys=new Set();
             let total=0n,opening=null,currency=null,agent=null,valid=true;
             for(const r of group){
@@ -320,9 +331,9 @@
                         !BASES.includes(r.base_currency)||!tidy(r.booked_by)||
                         d.scanner_version!=='closing-scan-v8'||d.historical_credit_notes_verified!==true)
                         throw Error('Not ready');
-                    const existing=repeated&&d.service_draft_preflight?.status==='draft_values_verified';
+                    const existing=saved||(repeated&&d.service_draft_preflight?.status==='draft_values_verified');
                     const p=existing?d.service_draft_preflight:d.others_draft_preflight;
-                    if(!p||p.status!=='draft_values_verified'||p.save_attempted!==false||
+                    if(!p||p.status!==(saved?'saved_values_verified':'draft_values_verified')||p.save_attempted!==false||
                         p.supplier_verified!==true||p.reference_verified!==true||
                         p.version!==(existing?'service-draft-preflight-v1':'others-draft-preflight-v3'))
                         throw Error('Not verified');
@@ -348,8 +359,8 @@
                             moneyMinor(d.credit_history?.observed_matched_credit_buying)!==0n||
                             moneyMinor(d.reference_net_buying)!==0n||moneyMinor(d.target_in_base)!==buying||
                             !d.service_sections||!Object.keys(d.service_sections).length||
-                            Object.values(d.service_sections).some(x=>x.ambiguous_structure!==false||
-                               String(x.matched_locked_rows)!=='0'||String(x.matched_unlocked_rows)!=='0'))
+                            Object.entries(d.service_sections).some(([k,x])=>x.ambiguous_structure!==false||
+                               String(x.matched_locked_rows)!=='0'||String(x.matched_unlocked_rows)!==(saved&&['visa','transport'].includes(k)?'1':'0')))
                             throw Error('History not verified');
                     }else if(p.shared_folder_probe===true){
                         throw Error('Shared folder requires group approval');
@@ -362,7 +373,7 @@
                 }catch(_){valid=false;break;}
             }
             if(valid&&lines.length===group.length&&total<=opening)
-                result.push({folder,repeated,currency,total:minorString(total),opening:minorString(opening),
+                result.push({folder,repeated,saved,currency,total:minorString(total),opening:minorString(opening),
                     remaining:minorString(opening-total),lines});
         }
         return result;
@@ -373,19 +384,7 @@
         return [...map.values()];
     }
     const confirmed=j=>j.status==='created'&&/^[-A-Za-z0-9/]{1,80}$/.test(tidy(j.record_number))&&/\d/.test(j.record_number);
-    function savedPair(batch,jobs) {
-        if(batch.id!=='42d276a1-59a9-464f-91f4-7aa7d985c189'||batch.row_count!==2)return null;
-        const pair=jobs.filter(j=>!LIVE_TERMINAL_REVIEW.has(j.status)).sort((a,b)=>Number(a.plan?.group_sequence)-Number(b.plan?.group_sequence));
-        if(pair.length!==2||!pair[0].plan?.repeat_group_id||pair[0].plan.repeat_group_id!==pair[1].plan?.repeat_group_id||
-           pair[1].plan.predecessor_job_id!==pair[0].id)return null;
-        return pair.every((j,i)=>j.id&&j.folder===pair[0].folder&&j.supplier_invoice===pair[0].supplier_invoice&&
-            j.status===['unknown','queued'][i]&&!j.plan.saved_only&&!j.record_number&&
-            j.plan.service_section===['visa','transport'][i]&&j.plan.service_key&&
-            j.plan.base_currency==='CAD'&&Number(j.plan.buying)>0&&
-            Number(j.plan.selling)===Number(j.plan.buying)&&Number(j.plan.commission)===0)?pair:null;
-    }
     function livePanel(batch,rows,jobs,jobError,enabled,options) {
-        const recovery=savedPair(batch,jobs);
         const previous=jobs.length;
         jobs=latestRows(jobs);
         const trmStatus={queued:'Queued',verifying:'Verifying',saving:'Saving service',saved:'Service saved',
@@ -394,16 +393,12 @@
             ${previous>jobs.length?'<p class="muted">Showing the latest attempt per service. Earlier attempts remain in the audit history.</p>':''}
             ${jobs.length?`<div class="table-wrap"><table><thead><tr><th>Folder</th><th>Invoice</th><th>Section</th><th>Closing amount</th><th>Status</th><th>TRM record</th></tr></thead><tbody>
             ${jobs.map(j=>`<tr><td>${esc(j.folder)}</td><td>${esc(j.supplier_invoice)}</td><td>${esc(j.plan?.service_section||'others')}</td><td>${esc(j.plan?.base_currency)} ${esc(j.plan?.buying)}</td><td>${esc(trmStatus[j.status]||j.status)}<small style="display:block">${esc(j.status_message)}</small></td><td>${esc(j.record_number||'—')}</td></tr>`).join('')}</tbody></table></div>`:''}
-            ${enabled&&!jobError&&recovery?`
-                <div class="trm-notice warn"><b>Close saved services · ${esc(batch.supplier)} · ${esc(recovery[0].folder)} · ${esc(recovery[0].supplier_invoice)}</b>
-                <p>Use only after removing both prior receipts in TRM. SPMS will verify the saved rows, then close visa CAD ${esc(recovery[0].plan.buying)} and transport CAD ${esc(recovery[1].plan.buying)}. Selling equals buying. Commission CAD 0.00. Date ${esc(batch.closing_date)}. No booking edits.</p>
-                <button type="button" id="clSavedPair" class="btn btn-primary">Verify and close both saved rows · CAD ${minorString(moneyMinor(recovery[0].plan.buying)+moneyMinor(recovery[1].plan.buying))}</button></div>`:
-              jobError?`<p class="trm-notice error">Live queue unavailable. Approval is blocked: ${esc(jobError)}</p>`:
+            ${jobError?`<p class="trm-notice error">Live queue unavailable. Approval is blocked: ${esc(jobError)}</p>`:
               !enabled?'<p class="muted">Live posting is disabled. Verified drafts may be prepared.</p>':
               jobs.some(j=>LIVE_ACTIVE.has(j.status))?'<p class="muted">An authorized closing is queued or in progress, or its outcome needs reconciliation. Refresh to check its status. Do not submit again.</p>':
               options.length?`<p class="muted">Review the exact amounts, then authorize actual TRM posting. The scheduled worker processes each authorized group in order.</p>
               ${options.map((o,i)=>`<div style="border:1px solid #d9d1cb;border-radius:10px;padding:14px;margin-bottom:10px">
-                <h4 style="margin:0 0 8px">Folder ${esc(o.folder)} · ${o.lines.length} closing${o.lines.length===1?'':'s'}</h4>
+                ${o.saved?'<p>Verified saved services. The worker will check receipts again and close each row in order without editing the booking.</p>':''}<h4 style="margin:0 0 8px">Folder ${esc(o.folder)} · ${o.lines.length} closing${o.lines.length===1?'':'s'}</h4>
                 <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Section</th><th>Buying</th><th>Selling</th><th>Commission</th></tr></thead><tbody>
                   ${o.lines.map(l=>`<tr><td>${esc(l.invoice)}</td><td>${esc(l.section)}${l.supplierId?' · Supplier ID '+esc(l.supplierId):''}</td><td>${esc(o.currency)} ${esc(l.buying)}</td><td>${esc(o.currency)} ${esc(l.selling)}</td><td>${esc(l.commission)}</td></tr>`).join('')}</tbody></table></div>
                 <p><b>Total: ${esc(o.currency)} ${esc(o.total)}</b> · Projected balance: ${esc(o.currency)} ${esc(o.remaining)}</p>
@@ -1151,20 +1146,6 @@ if (
                 `;
 
                 $('clDetailRefresh').onclick = async() => {await settings();await refreshHistory(true);};
-                const saved=$('clSavedPair');
-                if(saved)saved.onclick=async()=>{
-                    const pair=savedPair(batch,jobs);
-                    if(!pair||!active()||detailBusy||!liveEnabled||jobError||detailDirty)return;
-                    detailBusy=true;saved.disabled=true;
-                    let msg,kind='good';
-                    try{
-                        const {data,error}=await client().rpc('spms_close_saved_pair_v1',{p_batch_id:batch.id,p_visa:pair[0].id,p_transport:pair[1].id});
-                        if(error)throw Error(error.message);
-                        if(data?.status!=='queued'||data.batch_id!==batch.id||!data.group_id)throw Error('Queue response unverified');
-                        msg='Both saved services queued for verification. Waiting for TRM receipts.';
-                    }catch(e){msg='Check the live jobs before retrying. '+e.message;kind='error';}
-                    finally{detailBusy=false;if(active()&&openBatchId===batch.id){await showBatch(batch.id);setDetailMessage(msg,kind);}}
-                };
                 $('clExport').onclick = () => { if (active()) downloadBatch(batch,rows); };
                 options.forEach((o,i)=>{
                     $('clLiveApprove'+i).onclick=async()=>{
@@ -1375,4 +1356,3 @@ if (
     if(typeof module!=='undefined'&&module.exports)module.exports=api;
     root.SPMSClosings=api;
 })(globalThis);
-
