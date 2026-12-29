@@ -294,7 +294,52 @@
         return ['visa','visas'].includes(s)?'visa':
             ['transport','transfer','transfers'].includes(s)?'transport':null;
     };
+    // Reserve the shared balance in sheet order. References are scoped to a
+    // folder and supplier. A row with prior buying must never be reposted in full.
+    function rowEligibility(rows,jobs){
+        const plans=new Map(), funds=new Map(),blocked=new Set();
+        for(const j of jobs){
+            if(!LIVE_TERMINAL_REVIEW.has(j.status)||j.record_number)blocked.add(String(j.folder));
+        }
+        for(const r of rows){
+            const f=String(r.folder), d=r.scan_result||{};
+            try{
+                const opening=moneyMinor(d.available_balance_observed);
+                if(!funds.has(f))funds.set(f,{opening,left:opening,currency:r.base_currency});
+                const state=funds.get(f);
+                if(state.opening!==opening||state.currency!==r.base_currency)blocked.add(f);
+            }catch{blocked.add(f);}
+        }
+        for(const r of rows){
+            const f=String(r.folder),d=r.scan_result||{},state=funds.get(f);
+            const put=(note,eligible=false,loss=null)=>plans.set(r.id,{note,eligible,loss});
+            try{
+                if(r.trm_record_number){put('TRM record exists · '+r.trm_record_number);continue;}
+                if(blocked.has(f)){put('Folder on hold · check jobs and refresh balance');continue;}
+                const sections=Object.values(d.service_sections||{}),h=d.credit_history;
+                if(!tidy(r.supplier_invoice)||d.historical_credit_notes_verified!==true||h?.status!=='history_verified'||
+                   !sections.length||sections.some(x=>x.ambiguous_structure!==false)){
+                    put('Verify reference and credit history');continue;
+                }
+                const target=moneyMinor(d.target_in_base),net=moneyMinor(d.verified_net_buying??d.reference_net_buying);
+                const val=n=>r.base_currency+' '+minorString(n);
+                if(target<=0n){put('Credit or zero amount · review separately');continue;}
+                if(net>=target){put('Already covered · '+val(net));continue;}
+                if(net!==0n){put('Prior net '+val(net)+' · difference '+val(target-net)+' · verify before posting');continue;}
+                if(sections.some(x=>String(x.matched_locked_rows)!=='0'||String(x.matched_unlocked_rows)!=='0')||
+                   String(h.matched_reference_records)!=='0'||moneyMinor(h.observed_matched_credit_buying)!==0n){
+                    put('Matching TRM history · inspect before posting');continue;
+                }
+                if(state.left<target){const short=target-(state.left>0n?state.left:0n);put('Insufficient balance · short '+val(short),false,minorString(short));continue;}
+                state.left-=target;
+                const verified=[d.service_draft_preflight,d.others_draft_preflight].some(p=>p?.status==='draft_values_verified');
+                put(verified?'Eligible · awaiting folder authorization':'Eligible · service verification required',true,'0.00');
+            }catch{put('Incomplete scan · verify amount and history');}
+        }
+        return plans;
+    }
     function approvalOptions(batch,rows,jobs) {
+        const checks=rowEligibility(rows,jobs);
         if(batch.mode!=='supplier_payment'||!['scanned','needs_review'].includes(batch.status)||
             !batch.closing_date||!tidy(batch.supplier)||/^test version/i.test(tidy(batch.batch_reference)))return [];
         // The server remains authoritative. These checks only decide whether
@@ -311,6 +356,7 @@
                 jobs.some(j=>String(j.folder)===folder&&!LIVE_TERMINAL_REVIEW.has(j.status)))continue;
             const repeated=group.length>1;
             const saved=group.some(r=>r.scan_result?.service_draft_preflight?.saved_only===true);
+            if(!saved&&group.some(r=>!checks.get(r.id)?.eligible))continue;
             if(saved){
                 const first=group[0].scan_result?.service_draft_preflight;
                 if(group.length!==2||!group.every((r,i)=>{
@@ -395,7 +441,7 @@
             ${jobs.map(j=>`<tr><td>${esc(j.folder)}</td><td>${esc(j.supplier_invoice)}</td><td>${esc(j.plan?.service_section||'others')}</td><td>${esc(j.plan?.base_currency)} ${esc(j.plan?.buying)}</td><td>${esc(trmStatus[j.status]||j.status)}<small style="display:block">${esc(j.status_message)}</small></td><td>${esc(j.record_number||'—')}</td></tr>`).join('')}</tbody></table></div>`:''}
             ${completeJobs?'<p class="muted">All rows closed. No further submission is required.</p>':jobError?`<p class="trm-notice error">Live queue unavailable. Approval is blocked: ${esc(jobError)}</p>`:
               !enabled?'<p class="muted">Live posting is disabled. Verified drafts may be prepared.</p>':
-              jobs.some(j=>LIVE_ACTIVE.has(j.status))?'<p class="muted">An authorized closing is queued or in progress, or its outcome needs reconciliation. Refresh to check its status. Do not submit again.</p>':
+              (!options.length&&jobs.some(j=>LIVE_ACTIVE.has(j.status)))?'<p class="muted">Check the listed jobs. Do not resubmit a queued or uncertain closing.</p>':
               options.length?`<p class="muted">Review the exact amounts, then authorize actual TRM posting. The scheduled worker processes each authorized group in order.</p>
               ${options.map((o,i)=>`<div style="border:1px solid #d9d1cb;border-radius:10px;padding:14px;margin-bottom:10px">
                 ${o.saved?'<p>Verified saved services. The worker will check receipts again and close each row in order without editing the booking.</p>':''}<h4 style="margin:0 0 8px">Folder ${esc(o.folder)} · ${o.lines.length} closing${o.lines.length===1?'':'s'}</h4>
@@ -420,7 +466,8 @@
         const source = [];
         const base = [];
         const seen = new Set();
-       const folderBalances = new Map();
+        const checks=rowEligibility(rows,jobs);
+        const eligibleCount=[...checks.values()].filter(x=>x.eligible).length;
 
         const body = rows.map(r => {
 
@@ -454,83 +501,8 @@
 
             seen.add(r.folder);
 
-            // Calculate provisional loss independently of posting approval.
-let loss = d.negative_balance_loss_preview;
-
-const folderKey = String(r.folder);
-const balanceValue = d.available_balance_observed;
-
-try {
-    if (
-        balanceValue != null &&
-        balanceValue !== '' &&
-        amount != null &&
-        amount !== '' &&
-        currency &&
-        currency === r.base_currency
-    ) {
-        const cost = moneyMinor(amount);
-        const observedBalance = moneyMinor(balanceValue);
-
-        if (!folderBalances.has(folderKey)) {
-            folderBalances.set(folderKey, {
-                remaining: observedBalance,
-                opening: observedBalance,
-                currency: currency,
-                valid: true
-            });
-        }
-
-        const state = folderBalances.get(folderKey);
-
-        if (
-            state.currency !== currency ||
-            state.opening !== observedBalance ||
-            cost < 0n ||
-            confirmed(job || {})
-        ) {
-            state.valid = false;
-        }
-
-        if (state.valid) {
-            const available =
-                state.remaining > 0n
-                    ? state.remaining
-                    : 0n;
-
-            const calculatedLoss =
-                cost > available
-                    ? cost - available
-                    : 0n;
-
-            state.remaining =
-                available > cost
-                    ? available - cost
-                    : 0n;
-
-            loss = minorString(calculatedLoss);
-        }
-    }
-} catch (error) {
-    folderBalances.delete(folderKey);
-    console.warn(
-        'SPMS loss preview unavailable:',
-        folderKey,
-        error.message
-    );
-}
-
-// Verified backend commission takes priority.
-if (
-    verified &&
-    plan?.commission != null &&
-    Number.isFinite(+plan.commission)
-) {
-    loss = Math.max(
-        0,
-        -Number(plan.commission)
-    );
-}
+            const check=checks.get(r.id);
+            let loss=check?.loss??null;
 
             // Once posted, use the commission verified against the TRM receipt.
             if(job && confirmed(job)) {
@@ -555,6 +527,8 @@ if (
 
                 note = 'Ready for approval';
 
+            } else if (check) {
+                note=check.note;
             } else if (commission) {
 
                 note = 'Review commission change from ' +
@@ -746,7 +720,7 @@ if (
 
             </style>
 
-            <h3>Closing Review</h3><small>Review 9 · Inhand shows the original scan balance</small>
+            <h3>Closing Review</h3><small>Review 10 · ${eligibleCount} rows meet reference and balance checks. Inhand shows the original scan balance.</small>
 
             <div class="table-wrap">
 
@@ -1099,7 +1073,7 @@ if (
                 detailDirty = false;
                 const hasProtectedJobs=jobs.some(j=>!LIVE_TERMINAL_REVIEW.has(j.status));
                 const editable = settingsOK && !hasProtectedJobs && !(liveEnabled&&jobError) && inactiveStatuses.has(batch.status);
-                const options=liveEnabled&&!jobError&&!jobs.some(j=>LIVE_ACTIVE.has(j.status))
+                const options=liveEnabled&&!jobError
                     ?approvalOptions(batch,rows,jobs):[];
                 // Only include verified whole folders. Never retry uncertain writes.
                 const safeGroup=(o,history,list)=>o.lines.length>0 && !o.saved &&
@@ -1145,7 +1119,7 @@ if (
                 ${completeJobs?'<style>#clBatchRows #spmsClosingActionPanel{display:none!important}</style>':''}
                 <section style="margin:14px 0" id="clZeroPanel">
                   <button type="button" class="btn btn-primary" id="clZeroAll" ${count?'':'disabled'}>Close all verified zero-commission rows (${count})</button>
-                  <small style="display:block;margin-top:6px">${bulk.length} eligible folders · ${rows.length-count} rows excluded. Only complete verified groups can be submitted. Zero estimated loss alone is insufficient.</small>
+                  <small style="display:block;margin-top:6px">${bulk.length} eligible folders · ${rows.length-count} rows excluded. Authorization requires verified service drafts. Check Remarks for each excluded row.</small>
                   <button type="button" class="btn btn-light" id="clStopBulk" hidden>Stop after current request</button>
                 </section>
                 ${closingReview(rows,jobs,options)}
@@ -1241,7 +1215,7 @@ if (
                             ]);
                             if(b.error||r.error||h.error||!b.data||r.data?.length!==rows.length||!Array.isArray(h.data)||h.data.length>=1000||
                                ['supplier','batch_reference','closing_date','row_count','mode'].some(k=>b.data[k]!==batch[k])||
-                               h.data.some(j=>!j.id||!j.folder||!j.status||LIVE_ACTIVE.has(j.status)))throw Error('Batch or queue changed. Refresh and review.');
+                               h.data.some(j=>!j.id||!j.folder||!j.status||(String(j.folder)===folder&&LIVE_ACTIVE.has(j.status))))throw Error('Batch or queue changed. Refresh and review.');
                             const fresh=approvalOptions(b.data,r.data,h.data).find(g=>g.folder===folder);
                             if(!fresh||!safeGroup(fresh,h.data,r.data)||JSON.stringify(fresh)!==JSON.stringify(o)||
                                h.data.some(j=>String(j.folder)===folder&&!jobs.some(old=>old.id===j.id)))throw Error('Approval details changed. Review again.');
