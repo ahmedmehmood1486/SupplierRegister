@@ -351,12 +351,20 @@
             byFolder.get(k).push(row);
         }
         const result=[];
-        for(const [folder,group] of byFolder){
+        for(const [folder,all] of byFolder){
+            let group=all;
             if(!/^\d{1,30}$/.test(folder)||group.length>10||
                 jobs.some(j=>String(j.folder)===folder&&!LIVE_TERMINAL_REVIEW.has(j.status)))continue;
             const repeated=group.length>1;
             const saved=group.some(r=>r.scan_result?.service_draft_preflight?.saved_only===true);
-            if(!saved&&group.some(r=>!checks.get(r.id)?.eligible))continue;
+            if(!saved){
+                const ref=r=>tidy(r.supplier_invoice).toUpperCase().replace(/\s+/g,' ');
+                const candidates=all.filter(r=>checks.get(r.id)?.eligible&&
+                    [r.scan_result?.service_draft_preflight,r.scan_result?.others_draft_preflight].some(p=>p?.status==='draft_values_verified'));
+                // Never split an intentional repeated reference across authorizations.
+                group=candidates.filter(r=>!all.some(x=>ref(x)===ref(r)&&!candidates.includes(x)));
+                if(!group.length)continue;
+            }
             if(saved){
                 const first=group[0].scan_result?.service_draft_preflight;
                 if(group.length!==2||!group.every((r,i)=>{
@@ -377,7 +385,7 @@
                         !BASES.includes(r.base_currency)||!tidy(r.booked_by)||
                         d.scanner_version!=='closing-scan-v8'||d.historical_credit_notes_verified!==true)
                         throw Error('Not ready');
-                    const existing=saved||(repeated&&d.service_draft_preflight?.status==='draft_values_verified');
+                    const existing=saved||d.service_draft_preflight?.status==='draft_values_verified';
                     const p=existing?d.service_draft_preflight:d.others_draft_preflight;
                     if(!p||p.status!==(saved?'saved_values_verified':'draft_values_verified')||p.save_attempted!==false||
                         p.supplier_verified!==true||p.reference_verified!==true||
@@ -419,7 +427,7 @@
                 }catch(_){valid=false;break;}
             }
             if(valid&&lines.length===group.length&&total<=opening)
-                result.push({folder,repeated,saved,currency,total:minorString(total),opening:minorString(opening),
+                result.push({folder,repeated:repeated||lines.some(l=>l.section!=='others'),saved,currency,total:minorString(total),opening:minorString(opening),
                     remaining:minorString(opening-total),lines});
         }
         return result;
@@ -453,7 +461,7 @@
             </section>`;
     }
 
-    function closingReview(rows,jobs,options) {
+    function closingReview(rows,jobs,options,queueHold=false) {
 
         const fmt = v =>
             v == null || v === '' || !Number.isFinite(+v)
@@ -525,7 +533,7 @@
 
             } else if (ready) {
 
-                note = 'Ready for approval';
+                note = queueHold?'Verified · posting paused':'Ready for approval';
 
             } else if (check) {
                 note=check.note;
@@ -720,7 +728,7 @@
 
             </style>
 
-            <h3>Closing Review</h3><small>Review 10 · ${eligibleCount} rows meet reference and balance checks. Inhand shows the original scan balance.</small>
+            <h3>Closing Review</h3><small>Review 11 · ${eligibleCount} rows meet reference and balance checks. Inhand shows the original scan balance.</small>
 
             <div class="table-wrap">
 
@@ -1073,14 +1081,15 @@
                 detailDirty = false;
                 const hasProtectedJobs=jobs.some(j=>!LIVE_TERMINAL_REVIEW.has(j.status));
                 const editable = settingsOK && !hasProtectedJobs && !(liveEnabled&&jobError) && inactiveStatuses.has(batch.status);
-                const options=liveEnabled&&!jobError
-                    ?approvalOptions(batch,rows,jobs):[];
+                const queueHold=jobs.some(j=>LIVE_ACTIVE.has(j.status));
+                const candidates=liveEnabled&&!jobError?approvalOptions(batch,rows,jobs):[];
+                const options=queueHold?[]:candidates;
                 // Only include verified whole folders. Never retry uncertain writes.
                 const safeGroup=(o,history,list)=>o.lines.length>0 && !o.saved &&
                     o.lines.every(l=>moneyMinor(l.commission)===0n && !list.find(r=>r.id===l.id)?.trm_record_number) &&
                     history.filter(j=>String(j.folder)===o.folder).every(j=>!j.record_number && j.status==='needs_review' &&
                         (/^Closing blocked before save \|/.test(j.status_message)||j.status_message==='Earlier group row was not completed; no posting performed'));
-                const bulk=options.filter(o=>safeGroup(o,jobs,rows)).sort((a,b)=>Number(jobs.some(j=>String(j.folder)===a.folder))-Number(jobs.some(j=>String(j.folder)===b.folder)));
+                const bulk=candidates.filter(o=>safeGroup(o,jobs,rows)).sort((a,b)=>Number(jobs.some(j=>String(j.folder)===a.folder))-Number(jobs.some(j=>String(j.folder)===b.folder)));
                 const count=bulk.reduce((n,o)=>n+o.lines.length,0);
                 const currencies = [...new Set(rows.map(x => x.source_currency || ''))];
                 const source = currencies.length === 1 ? currencies[0] : '';
@@ -1118,11 +1127,13 @@
                 <div id="clDetailMessage" role="status" hidden></div>
                 ${completeJobs?'<style>#clBatchRows #spmsClosingActionPanel{display:none!important}</style>':''}
                 <section style="margin:14px 0" id="clZeroPanel">
-                  <button type="button" class="btn btn-primary" id="clZeroAll" ${count?'':'disabled'}>Close all verified zero-commission rows (${count})</button>
+                  ${queueHold?'<p role="status">Posting paused. '+jobs.filter(j=>LIVE_ACTIVE.has(j.status)).map(j=>'Folder '+esc(j.folder)+' / '+esc(j.supplier_invoice)+' · '+esc(j.status)).join(' | ')+'. Do not resubmit an uncertain write.</p>':''}
+                  ${queueHold&&count?'<p>Verified invoices waiting for the queue · '+bulk.map(o=>esc(o.folder)+' ('+o.lines.map(l=>esc(l.invoice)).join(', ')+')').join(' · ')+'</p>':''}
+                  <button type="button" class="btn btn-primary" id="clZeroAll" ${count&&!queueHold?'':'disabled'}>Close all verified zero-commission rows (${count})</button>
                   <small style="display:block;margin-top:6px">${bulk.length} eligible folders · ${rows.length-count} rows excluded. Authorization requires verified service drafts. Check Remarks for each excluded row.</small>
                   <button type="button" class="btn btn-light" id="clStopBulk" hidden>Stop after current request</button>
                 </section>
-                ${closingReview(rows,jobs,options)}
+                ${closingReview(rows,jobs,candidates,queueHold)}
                 ${livePanel(batch,rows,jobs,jobError,liveEnabled,options,completeJobs)}
                 <details><summary style="cursor:pointer;margin:12px 0">Scan details and original remarks</summary>
                 <div class="table-wrap"><table><thead><tr>
@@ -1162,7 +1173,9 @@
                 $('clDetailRefresh').onclick = async() => {await settings();await refreshHistory(true);};
                 $('clExport').onclick = () => { if (active()) downloadBatch(batch,rows); };
                 async function queueVerified(o){
-                    const phrase=o.repeated?'POST REAL TRM CLOSING GROUP':'POST REAL TRM CLOSING';
+                    let phrase=o.repeated?'POST REAL TRM CLOSING GROUP':'POST REAL TRM CLOSING';
+                    if(o.repeated&&!o.saved)phrase+=':'+JSON.stringify(o.lines.map(l=>({id:l.id,invoice:l.invoice,section:l.section,
+                        buying:l.buying,currency:o.currency,supplier:batch.supplier,date:batch.closing_date})));
                     const rpc=o.repeated?'spms_trm_closing_live_request_group':'spms_trm_closing_live_request';
                     const args=o.repeated?{p_batch_id:batch.id,p_folder:o.folder,p_expected_total:o.total,p_confirm:phrase}:
                         {p_batch_id:batch.id,p_row_number:o.lines[0].row,p_expected_buying:o.total,p_confirm:phrase};
@@ -1170,7 +1183,9 @@
                     if(error)throw Error(error.message);
                     if(data?.status!=='queued'||(o.repeated?(!data.group_id||data.batch_id!==batch.id||
                        String(data.folder)!==o.folder||!Array.isArray(data.jobs)||data.jobs.length!==o.lines.length||
-                       moneyMinor(data.group_total)!==moneyMinor(o.total)):!data.job_id))
+                       moneyMinor(data.group_total)!==moneyMinor(o.total)||data.jobs.some((j,i)=>!j.job_id||
+                               String(j.row_number)!==String(o.lines[i].row)||j.supplier_invoice!==o.lines[i].invoice||
+                               j.section!==o.lines[i].section||moneyMinor(j.buying)!==moneyMinor(o.lines[i].buying))):!data.job_id))
                         throw Error('Authorization response could not be verified.');
                     observe((o.repeated?data.jobs:[data]).map(j=>({id:j.job_id,status:'queued'})));
                     return (o.repeated?data.jobs:[data]).map(j=>j.job_id);
@@ -1215,7 +1230,7 @@
                             ]);
                             if(b.error||r.error||h.error||!b.data||r.data?.length!==rows.length||!Array.isArray(h.data)||h.data.length>=1000||
                                ['supplier','batch_reference','closing_date','row_count','mode'].some(k=>b.data[k]!==batch[k])||
-                               h.data.some(j=>!j.id||!j.folder||!j.status||(String(j.folder)===folder&&LIVE_ACTIVE.has(j.status))))throw Error('Batch or queue changed. Refresh and review.');
+                               h.data.some(j=>!j.id||!j.folder||!j.status||LIVE_ACTIVE.has(j.status)))throw Error('Batch or queue changed. Refresh and review.');
                             const fresh=approvalOptions(b.data,r.data,h.data).find(g=>g.folder===folder);
                             if(!fresh||!safeGroup(fresh,h.data,r.data)||JSON.stringify(fresh)!==JSON.stringify(o)||
                                h.data.some(j=>String(j.folder)===folder&&!jobs.some(old=>old.id===j.id)))throw Error('Approval details changed. Review again.');
@@ -1300,7 +1315,7 @@
                     $('clFxClear').disabled = !dirty && !anyFX;
                     $('clRequestScan').disabled = dirty || needsFix;
                     $('clDetailRefresh').disabled = dirty;
-                    bulkButton.disabled=dirty||!count;
+                    bulkButton.disabled=dirty||queueHold||!count;
                     options.forEach((_,i)=>{$('clLiveApprove'+i).disabled=dirty;});
                 }
 
